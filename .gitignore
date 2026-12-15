@@ -1,0 +1,16 @@
+runs/
+__pycache__/
+rooms/
+dist/
+*.db*
+*.log
+*.jsonl
+.env
+.env.*
+.venv/
+*.py[cod]
+
+.proxy.json
+*.spec
+build/
+docs/research/

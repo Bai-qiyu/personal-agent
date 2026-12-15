@@ -1,0 +1,27 @@
+name: Offline tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.10', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python smoke.py
+      - run: python build.py
+      - run: python smoke.py dist/personal-agent.pyz
+      - shell: bash
+        run: cd dist && sha256sum -c SHA256SUMS
+      - if: runner.os == 'Windows' && matrix.python == '3.14'
+        run: |
+          python -m pip install pyinstaller==6.22.3
+          python -m PyInstaller --onefile --console --name personal-agent --add-data "LICENSE;." main.py
+          python smoke.py dist/personal-agent.exe
