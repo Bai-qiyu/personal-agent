@@ -70,7 +70,12 @@ def discover(provider=None):
     for name, (root, pattern) in sources.items():
         if provider and name != provider:
             continue
-        root = root.expanduser().absolute()
+        # Windows may report TEMP and the user profile as DOS 8.3 paths.
+        # Normalize trusted roots before rejecting redirected descendants.
+        root = root.expanduser()
+        if root.is_symlink() or not root.is_dir():
+            continue
+        root = root.resolve()
         for path in root.glob(pattern):
             sid = path.parents[2].name if name.startswith("agy") else path.stem
             if name == "codex":

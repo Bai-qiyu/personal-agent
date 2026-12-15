@@ -81,8 +81,8 @@ def check(tmp, program):
 def integration(tmp, program, env, cmd):
     import time
     sid = "01234567-89ab-cdef-0123-456789abcdef"
-    logs = tmp / "sessions"
-    logs.mkdir()
+    logs = tmp / "history with spaces" / "sessions"
+    logs.mkdir(parents=True)
     events = [
         dict(type="event_msg", payload=dict(type="user_message", message="question")),
         dict(type="event_msg", payload=dict(type="agent_message", phase="commentary", message="hidden")),
@@ -91,7 +91,12 @@ def integration(tmp, program, env, cmd):
         dict(event="result", result=dict(response="agy result")),
     ]
     (logs / f"rollout-test-{sid}.jsonl").write_text("\n".join(map(json.dumps, events)))
-    env["CODEX_HOME"] = str(tmp)
+    env["CODEX_HOME"] = str(logs.parent)
+    if os.name == "nt":
+        import ctypes
+        buf = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(logs.parent), buf, len(buf)):
+            env["CODEX_HOME"] = buf.value
     for _ in range(2):
         subprocess.run(cmd + ["--room", "old", "--import-history", "codex:"+sid],
                        env=env, check=True, stdout=subprocess.DEVNULL, timeout=30)
