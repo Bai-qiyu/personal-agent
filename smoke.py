@@ -19,6 +19,7 @@ if 'mcp' in sys.argv:
     assert os.environ['HTTPS_PROXY'] == os.environ['EXPECTED_PROXY']
     print('registered')
     sys.exit()
+claude = 'json' in sys.argv and '-p' in sys.argv
 codex = 'exec' in sys.argv
 sid = 'stub-' + str(codex)
 if os.environ.get("SIMULATE_LOGIN"):
@@ -28,7 +29,11 @@ board = [os.environ["TEST_EXE"], "--board"] if os.environ.get("TEST_EXE") else [
 read = subprocess.check_output(board + ["read", "--ack"])
 notes = json.loads(read)['notes']
 first = any(n['body'] == 'hello' for n in notes)
-if codex:
+if claude:
+    assert first or ('--resume' in sys.argv and 'stub-claude' in sys.argv)
+    print(json.dumps(dict(type="result", subtype="success", session_id="stub-claude",
+                          result="claude answer", is_error=False)))
+elif codex:
     assert first or ('resume' in sys.argv and sid in sys.argv)
     print(json.dumps(dict(type='thread.started',thread_id=sid)))
     print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text='mock answer'))))
@@ -42,7 +47,7 @@ def check(tmp, program):
     fake = tmp / "fake.py"
     fake.write_text(FAKE)
     fake.chmod(0o700)
-    env = dict(os.environ, CODEX_BIN=str(fake), AGY_BIN=str(fake), PERSONAL_AGENT_HOME=str(tmp),
+    env = dict(os.environ, LOCALAPPDATA=str(tmp), CODEX_BIN=str(fake), AGY_BIN=str(fake), PERSONAL_AGENT_HOME=str(tmp),
                PYTHONUTF8="1", USERPROFILE=str(tmp), HOME=str(tmp))
     cmd = [sys.executable, str(program)]
     if program.suffix.lower() == ".exe":
@@ -74,6 +79,18 @@ def check(tmp, program):
         assert dict(db.execute("SELECT name,turns FROM members")) == {"codex-1": 2, "agy-1": 1}
         assert db.execute("SELECT count(*) FROM notes WHERE target='user'").fetchone()[0] == 3
     assert "mock answer" in (room / "board.md").read_text(encoding="utf-8")
+    menu_env = dict(env, CLAUDE_BIN=str(fake), AGY_BIN=str(tmp/"absent.exe"))
+    menu = subprocess.run(cmd+["--menu"], input="1\n协作\n1\n1\n\n3\n\n0\n1\n独立\n1\n0\n/exit\n0\n",
+                          encoding="utf-8", capture_output=True, env=menu_env, timeout=45, check=True)
+    assert "claude-1" in menu.stdout and "独立" in menu.stdout, menu
+    for message in ("hello", "@claude-1 continue"):
+        subprocess.run(cmd+["--room", "协作"], input=message+"\n", encoding="utf-8",
+                       env=menu_env, timeout=45, check=True)
+    with closing(sqlite3.connect(tmp/"rooms/协作/board.db")) as db:
+        assert dict(db.execute("SELECT name,turns FROM members")) == {"codex-1": 1, "claude-1": 2}
+        assert db.execute("SELECT count(*) FROM notes WHERE body='claude answer'").fetchone()[0] == 2
+    with closing(sqlite3.connect(tmp/"rooms/独立/board.db")) as db:
+        assert db.execute("SELECT count(*) FROM notes").fetchone()[0] == 0
     print("PASS", program.name)
     integration(tmp, program, env, cmd)
 

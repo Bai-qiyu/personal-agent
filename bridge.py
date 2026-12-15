@@ -18,8 +18,8 @@ STRING = {"type": "string", "minLength": 1}
 NUMBER = {"type": "integer", "minimum": 0}
 TOOLS = {
     "list_rooms": ("List local rooms.", {}, []),
-    "create_room": ("Create a room. Defaults to one Codex and one AGY, 1-6 total.",
-                    dict(room=STRING, codex=NUMBER, agy=NUMBER), ["room"]),
+    "create_room": ("Create a room. Specify codex, agy, claude counts. Defaults 1,1,0. Total 1-6.",
+                    dict(room=STRING, codex=NUMBER, agy=NUMBER, claude=NUMBER), ["room"]),
     "import_history": ("Save explicitly selected text as reference only. No model call or file access by path.",
                        dict(room=STRING, text=STRING), ["room", "text"]),
     "send_message": ("Send a user message and start billable CLI work. Target defaults to all. "

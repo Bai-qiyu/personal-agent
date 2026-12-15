@@ -8,7 +8,7 @@ import zipfile
 from main import VERSION
 
 ROOT = Path(__file__).resolve().parent
-APP = ("main.py", "adapters.py", "board.py", "bridge.py", "transcripts.py", "runtime.py")
+APP = ("main.py", "adapters.py", "board.py", "bridge.py", "transcripts.py", "runtime.py", "terminal.py")
 SOURCE = APP + ("README.md", "README.en.md", ".gitignore", "build.py", "smoke.py", ".github/workflows/test.yml")
 
 

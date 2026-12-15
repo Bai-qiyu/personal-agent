@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [下载发布包](https://github.com/Bai-qiyu/personal-agent/releases) · [MIT](LICENSE)
 
-把 Codex 和 Antigravity CLI 拉进一个本地群聊。它们可以自主认领任务、交换意见、互相唤醒，你也可以随时加入。关闭后再打开同一个房间，就能继续讨论。
+把 Codex、Antigravity CLI 和 Claude Code 拉进一个本地群聊。它们可以自主认领任务、交换意见、互相唤醒，你也可以随时加入。关闭后再打开同一个房间，就能继续讨论。
 
 **Alpha · Windows x64 / Linux / WSL · 本地 SQLite · 无需搭建服务**
 
@@ -13,8 +13,9 @@
 ### Windows
 
 1. 从[发布页](https://github.com/Bai-qiyu/personal-agent/releases)下载 `personal-agent.exe`，放到固定目录。程序未签名，请核对发布页的 SHA256SUMS。单文件版已包含 Python 运行时。
-2. 双击运行。选 **4** 检查 CLI，选 **1** 直接进入双人房间，或选 **2** 注册到 Codex、**3** 注册到 AGY。只安装一个 CLI 时建议从客户端创建单成员房间。
-3. 注册后重新打开客户端。可先问「请使用 personal-agent 列出房间」，新安装的列表应为空。
+2. 双击后选 **1** 新建群聊，按提示填写房间名、各客户端人数。每种可用 CLI 默认一位，填 0 跳过，总人数 1 到 6。选 **2** 恢复旧房间，**3** 导入历史，**4** 检查环境与登录，**5** 管理 MCP。直接按回车可继续最近的房间。
+3. 群聊中直接输入任务，所有成员自行分工。按空行回车可以点名、看历史和用量、停止任务、打开成果目录或返回首页。原有房间保留创建时的成员。
+4. 聊天无需注册 MCP。需要外部客户端调用时，用菜单 5 注册。Windows EXE 会将服务副本保存到 %LOCALAPPDATA% 下的 Programs/PersonalAgent 版本目录，注册后可移走原下载文件。注册后重新打开客户端。可先问「请使用 personal-agent 列出房间」，新安装的列表应为空。
 
 注册会新增或替换当前用户的同名 MCP 配置。客户端可以读写本机房间并启动计费任务，请仅连接可信客户端，保留工具调用确认。默认关闭跨项目历史访问。
 
@@ -55,6 +56,8 @@ python3 personal-agent.pyz --room solo-agy --codex 0
 ```
 
 Windows 后续示例请将 `python3 main.py` 换为 `.\personal-agent.exe`。单文件版数据默认放在用户目录的 `.local/share/personal-agent`，源码版放在项目目录。可在启动前使用 PERSONAL_AGENT_HOME 指定独立的绝对路径。不同平台请使用各自的本地目录。
+
+运行 `python3 main.py --menu` 或 `python3 personal-agent.pyz --menu` 也能进入交互菜单。
 
 ## AGY 登录排查
 
@@ -104,7 +107,7 @@ python3 main.py --room lab --codex 1 --agy 1 \
   --timeout 600 --max-turns 4
 ```
 
-新房间默认各一名，人数设为 0 可关闭某厂商，合计 1 到 6 名。人数在建房时确定，重开沿用。模型、强度和限制保存在房间内，重开可显式覆盖。缺省模型由 CLI 选择。agy models 列出模型，CODEX_BIN 和 AGY_BIN 可指定可执行文件。每次从空闲转为工作开始计时，默认全队 600 秒，每人最多 4 次 CLI 调用，追加消息不重置限制。一次 CLI 调用可能包含多次推理与工具操作，费用按各 CLI 账号设置计算。
+命令行和 MCP 建房默认 Codex、AGY 各一名，Claude Code 默认为 0。使用 `--codex 1 --agy 0 --claude 1` 创建 Codex 与 Claude Code 的双人房。人数设为 0 可关闭某厂商，合计 1 到 6 名。人数在建房时确定，重开沿用。模型、强度和限制保存在房间内，重开可显式覆盖。缺省模型由 CLI 选择。agy models 列出模型，CODEX_BIN、AGY_BIN 和 CLAUDE_BIN 可指定可执行文件。每次从空闲转为工作开始计时，默认全队 600 秒，每人最多 4 次 CLI 调用，追加消息不重置限制。一次 CLI 调用可能包含多次推理与工具操作，费用按各 CLI 账号设置计算。
 
 ## 房间目录
 
@@ -169,7 +172,7 @@ agy mcp add personal-agent -- python3 "$PWD/main.py" --mcp
 
 - `list_sessions` 和 `search_sessions` 可用 provider 限定来源。搜索按 query 匹配对话正文。每次检查最近排序的 25 个文件，返回标识和 UTC 修改时间，不返回正文。按 next_offset 继续，直到为 null。skipped 是搜索时读取失败的文件数。命中信息和会话 ID 对调用客户端可见。
 - `import_session` 需要 room 和完整 session 标识。可在房间内手动输入 `/import agy:完整UUID`。历史是静态副本，成员读取后可能把内容发送给模型。工具无法判断你是否亲自选定，请核对来源、目标和权限再批准。
-- Claude Code 仅提取普通用户与助手文本，跳过工具和思考块。AGY 提取用户请求与模型回复，跳过独立元数据、工具事件和思考字段。记录可能截断或只含部分对话。不会自动脱敏用户贴入的文本。Claude Code 解析仅经模拟样本测试。暂不支持 Claude 网页版数据包或用 Claude 执行任务。
+- Claude Code 仅提取普通用户与助手文本，跳过工具和思考块。AGY 提取用户请求与模型回复，跳过独立元数据、工具事件和思考字段。记录可能截断或只含部分对话。不会自动脱敏用户贴入的文本。Claude Code 解析仅经模拟样本测试。不支持 Claude 网页版数据包。Claude Code 成员适配处于实验阶段，仅用模拟 CLI 验证，真实账号和工具权限需自行检查，暂无用量统计。
 
 ## 导入历史
 

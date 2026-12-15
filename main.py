@@ -19,12 +19,12 @@ import board
 import transcripts
 import runtime
 
-VERSION = "0.2.0a1"
+VERSION = "0.3.0a1"
 ROOT = Path(__file__).resolve().parent
 PACKAGED = runtime.FROZEN or isinstance(__loader__, zipimport.zipimporter)
 DEFAULT_HOME = Path.home() / ".local/share/personal-agent" if PACKAGED else ROOT
 HOME = Path(os.environ.get("PERSONAL_AGENT_HOME") or DEFAULT_HOME).expanduser().resolve()
-PROVIDERS = ("codex", "agy")
+PROVIDERS = ("codex", "agy", "claude")
 
 
 def stats_table(stats):
@@ -106,7 +106,7 @@ def open_room(args):
         if not acquired:
             raise SystemExit("房间已在其他终端打开") from None
         exists = (room / "board.db").is_file()
-        config = dict(codex=1, agy=1, timeout=600, max_turns=4)
+        config = dict(codex=1, agy=1, claude=0, timeout=600, max_turns=4)
         if exists:
             with board.database(room, False) as db:
                 config.update(json.loads(db.execute("SELECT config FROM room").fetchone()[0]))
@@ -116,7 +116,7 @@ def open_room(args):
             if exists and key in PROVIDERS and value != config[key]:
                 raise SystemExit("已有房间保留原成员。请省略人数参数或换用新房间名。")
             config[key] = value
-        if min(config["codex"], config["agy"]) < 0 or not 1 <= config["codex"] + config["agy"] <= 6:
+        if min(config[p] for p in PROVIDERS) < 0 or not 1 <= sum(config[p] for p in PROVIDERS) <= 6:
             raise SystemExit("成员数量非负，合计 1 到 6 人")
         if min(config["timeout"], config["max_turns"]) < 1:
             raise SystemExit("超时和调用上限必须为正数")
@@ -419,10 +419,12 @@ class Room:
         return True
 
 
-def chat(room):
+def chat(room, ui=None):
     """Multiplex terminal lines and child events without a background service."""
     eof = closing = False
-    if runtime.WINDOWS:
+    if ui:
+        lines_in = ui.lines
+    elif runtime.WINDOWS:
         lines_in = queue.Queue()
 
         def read_console():
@@ -442,14 +444,16 @@ def chat(room):
         nonlocal closing
         closing = True
 
-    for sig in (signal.SIGINT, signal.SIGTERM) if runtime.WINDOWS else (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, close)
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if not runtime.WINDOWS:
+        signals.append(signal.SIGHUP)
+    previous = {sig: signal.signal(sig, close) for sig in signals}
     try:
         while not closing:
             room.receive()
             if room.deadline is not None:
                 room.tick()
-                prompt = room.deadline is None
+                prompt |= room.deadline is None
             if prompt and sys.stdin.isatty():
                 print("You > ", end="", flush=True)
                 prompt = False
@@ -458,16 +462,18 @@ def chat(room):
                     break
                 time.sleep(0.2)
                 continue
-            if runtime.WINDOWS:
+            if ui or runtime.WINDOWS:
                 try:
                     line = lines_in.get(timeout=0.2)
                 except queue.Empty:
                     continue
                 if line is None:
                     eof = True
-                elif not room.handle(line.strip()):
+                    if ui:
+                        ui.closed = True
+                elif not (ui.handle(room, line.strip()) if ui else room.handle(line.strip())):
                     return 0
-                prompt = room.deadline is None
+                prompt = bool(ui) or room.deadline is None
                 continue
             if not select.select([sys.stdin], [], [], 0.2 if room.deadline else 0.5)[0]:
                 continue
@@ -480,6 +486,8 @@ def chat(room):
                     return 0
             prompt = room.deadline is None
     finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
         room.stop("退出房间")
     return room.last_status
 
@@ -508,37 +516,17 @@ def register(provider, sessions):
     """Let the selected CLI manage its own user-level MCP configuration."""
     try:
         binary = adapters.executable(provider)
-        cmd = adapters.launch(binary) + ["mcp", "add", "personal-agent", "--"]
-        cmd += runtime.program() + ["--mcp"]
+        args = ["mcp", "add"]
+        if provider == "claude":
+            args += ["--scope", "user"]
+        cmd = adapters.launch(binary) + args + ["personal-agent", "--"]
+        cmd += runtime.service_program() + ["--mcp"]
         if sessions:
             cmd.append("--with-sessions")
         return subprocess.run(cmd).returncode
     except (OSError, RuntimeError) as exc:
         print(exc, file=sys.stderr)
         return 1
-
-
-def welcome():
-    print("Personal Agent", VERSION)
-    print("1  进入默认房间     2  注册到 Codex     3  注册到 AGY     4  检查环境")
-    choice = input("请选择，直接回车进入房间，Q 退出 > ").strip()
-    if choice in ("", "1"):
-        return None
-    if choice == "4":
-        status = doctor(argparse.Namespace(codex=None, agy=None))
-    elif choice in ("2", "3"):
-        provider = "codex" if choice == "2" else "agy"
-        print("客户端可读写本机房间并启动计费任务。默认关闭历史访问。")
-        print("请将程序保留在当前位置。注册会添加或替换用户配置中的 personal-agent。")
-        if input(f"确认注册到 {provider}？[y/N] ").strip().lower() != "y":
-            return 0
-        status = register(provider, False)
-        if status == 0:
-            print("注册成功。重开客户端，输入「使用 personal-agent 列出房间」。")
-    else:
-        return 0
-    input("按回车退出。")
-    return status
 
 
 def main():
@@ -554,6 +542,9 @@ def main():
     parser.add_argument("--doctor", action="store_true", help="Check local CLIs without model calls")
     parser.add_argument("--room", default="default", help="Room name (default: default)")
     parser.add_argument("--codex", type=int, help="Members on creation (default 1)")
+    parser.add_argument("--claude", type=int, help="Claude Code members (default 0)")
+    parser.add_argument("--claude-model")
+    parser.add_argument("--claude-effort", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--agy", type=int, help="Members on creation (default 1)")
     parser.add_argument("--timeout", type=int, help="Seconds per active period (default 600)")
     parser.add_argument("--max-turns", type=int, help="Calls per member per active period (default 4)")
@@ -562,6 +553,7 @@ def main():
     parser.add_argument("--codex-effort", choices=["none", "minimal", "low", "medium", "high", "xhigh"])
     parser.add_argument("--agy-effort", choices=["none", "low", "medium", "high", "xhigh", "max"])
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--menu", action="store_true", help="Open the interactive terminal")
     modes.add_argument("--register", choices=PROVIDERS, help="Add or replace the personal-agent MCP entry")
     modes.add_argument("--mcp", action="store_true", help="Serve local MCP over stdio")
     modes.add_argument("--import-history", metavar="FILE_OR_SESSION")
@@ -576,10 +568,9 @@ def main():
         runtime.load_proxy(HOME)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    if runtime.FROZEN and len(sys.argv) == 1 and sys.stdin.isatty():
-        result = welcome()
-        if result is not None:
-            return result
+    if vars(args).pop("menu") or (len(sys.argv) == 1 and sys.stdin.isatty()):
+        import terminal
+        return terminal.Terminal(sys.modules[__name__]).run()
     provider = vars(args).pop("register")
     if provider:
         return register(provider, args.with_sessions)

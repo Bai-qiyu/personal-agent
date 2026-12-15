@@ -86,6 +86,14 @@ wake 成员名 "具体消息" 代替 write，消息公开且会唤回该成员�
         if session:
             cmd.append(session)
         return cmd + [prompt]
+    if provider == "claude":
+        cmd = launch(binary) + ["-p", "--output-format", "json"]
+        if session:
+            cmd += ["--resume", session]
+        for key in ("model", "effort"):
+            if options[key]:
+                cmd += ["--" + key, options[key]]
+        return cmd + [prompt, "--add-dir", shared]
     cmd = launch(binary) + ["--sandbox", "--add-dir", shared, "--output-format", "stream-json",
            "--print-timeout", f"{timeout}s"]
     for key in ("model", "effort"):
@@ -188,6 +196,19 @@ class Turn:
 
     def parse(self, event):
         kind = event.get("event") or event.get("type")
+        if self.provider == "claude" and kind == "result":
+            sid = event.get("session_id")
+            if self.expected and sid != self.expected:
+                self.error = "Claude Code 返回的会话 ID 与原会话不符"
+                return
+            if event.get("is_error") or event.get("subtype") != "success":
+                self.error = str(event.get("result") or "Claude Code 执行失败")[:240]
+                return
+            self.session = sid
+            self.reply = event.get("result") or ""
+            self.complete = True
+            self.progress = "result"
+            return
         result = event.get("result") or {}
         if not isinstance(result, dict):
             result = {}

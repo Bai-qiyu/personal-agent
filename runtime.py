@@ -95,3 +95,30 @@ def load_proxy(home):
     for key, value in saved.items():
         if key not in os.environ and key.lower() not in os.environ:
             os.environ[key] = os.environ[key.lower()] = value
+
+
+def service_program():
+    """Pin frozen MCP registrations to a user-owned, versioned copy."""
+    if not (WINDOWS and FROZEN):
+        return program()
+    import hashlib
+    import shutil
+    import tempfile
+    source = Path(sys.executable)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    folder = Path(os.environ["LOCALAPPDATA"])/"Programs"/"PersonalAgent"/digest[:16]
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "personal-agent.exe"
+    if not target.exists():
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
+            temp = Path(stream.name)
+        try:
+            shutil.copyfile(source, temp)
+            if hashlib.sha256(temp.read_bytes()).hexdigest() != digest:
+                raise RuntimeError("复制后校验失败")
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+    if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+        raise RuntimeError("固定目录的程序校验失败，已取消注册")
+    return [str(target)]
