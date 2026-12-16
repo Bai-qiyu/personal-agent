@@ -16,6 +16,7 @@ import sys
 import time
 
 import adapters
+import native
 import board
 import transcripts
 import runtime
@@ -27,7 +28,7 @@ import releases
 import providers
 import membership
 
-VERSION = "1.0.0rc7"
+VERSION = "1.0.0rc8"
 ROOT = Path(__file__).resolve().parent
 PACKAGED = runtime.FROZEN or isinstance(__loader__, zipimport.zipimporter)
 DEFAULT_HOME = Path.home() / ".local/share/personal-agent" if PACKAGED else ROOT
@@ -217,6 +218,8 @@ class Room(membership.Membership):
         self.path = room
         self.config = config
         self.team = team
+        self.board_url = None
+        self.approval_mode = "trusted"
         self.local_notes = set()
         self.watch_quota = False
         self.next_quota = 0
@@ -497,7 +500,10 @@ class Room(membership.Membership):
                 return
             ids = board.start_turn(self.path, name)
             remaining = max(1, int(self.deadline - time.monotonic()))
-            turn = turn_type(self.path, member, launch, provider, ids, remaining, self.stats[name])
+            if self.board_url and provider in ("codex", "agy"):
+                turn = native.NativeTurn(self.path, member, launch, provider, ids, self.stats[name], self.board_url, self.approval_mode)
+            else:
+                turn = turn_type(self.path, member, launch, provider, ids, remaining, self.stats[name])
         except (RuntimeError, OSError) as exc:
             self.states[name] = str(exc)
             self.last_status = 1

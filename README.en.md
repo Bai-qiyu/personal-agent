@@ -4,7 +4,13 @@
 
 Run Codex, Antigravity CLI, Claude Code and DeepSeek Harness in a persistent local group chat. Members can claim tasks, share files, request reviews and wake each other. Each native member keeps its own native conversation. A local SQLite board coordinates work without a hosted service.
 
-## RC7 from source
+## Web approvals
+
+Web jobs use Codex App Server and Antigravity ACP with a local, per-turn MCP board. Only the running member can use its board token. The terminal, external MCP scheduler and other providers retain their existing adapters. All rooms, including existing ones, default to automatic approval of supported command, file, network, MCP tool and permission requests, including wakeups that can consume quota. Switch to board-only approval or individual review while idle. Trust can allow destructive changes and network access. All rooms return to automatic approval when the web service restarts. Manual persistent approvals may affect other provider sessions.
+
+Only requests forwarded by the native runtime can be decided here. OS and organization restrictions still apply. Waiting counts toward the room timeout. Stopping invalidates pending decisions. AGY ACP token accounting is currently unavailable. Set `PERSONAL_AGENT_LEGACY_WEB=1` before launch to use older clients without web approvals.
+
+## RC8 from source
 
 Run `python3 main.py --web` or `py main.py --web` on Windows. Normal pushes test source and zipapp only. Run the workflow manually for EXE builds. Back up existing rooms before upgrading. Do not reopen changed rooms with older versions.
 
@@ -55,7 +61,7 @@ The headless process uses a temporary account overlay, workspace-write plus the 
 
 Open **CLI 版本与更新** in the browser, or use `/versions` and `/update` from the terminal menu. Installed Codex, AGY and Claude Code clients are compared by their working local version. A newer local preview may win. Daily background checks use official npm stable packages or the AGY manifest. Each download may be hundreds of MB. SHA-512 and version checks precede activation. Older copies remain under `~/.local/share/personal-agent/cli`. Global installations are not replaced. Missing providers are skipped. Set `PERSONAL_AGENT_AUTO_UPDATE=0` to disable automatic downloads. To pin an explicit *_BIN override even at a standard install location, set `PERSONAL_AGENT_PIN_BIN=1`. Only use trusted executable paths.
 
-## 1.0 RC7 room controls
+## 1.0 RC8 room controls
 
 On the home screen press 6 to check subscriptions. Options 7–9 open the displayed room directly. Use 2 or `/resume` to choose another room. Inside a room, press Enter on a blank line or submit `/` to open the menu before typing a number. Use `/usage` for a snapshot, `/model` for the picker and `/handoff` for guided transfer.
 

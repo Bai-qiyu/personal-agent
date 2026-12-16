@@ -23,7 +23,7 @@ def test(program, home):
     custom.write_text("import sys\ns=sys.stdin.buffer.read().decode('utf8')\n"
                       "assert '共享' in s and 'text test' in s\nprint('custom ok')", encoding="utf8")
     profile.write_text(json.dumps({"local_demo": [sys.executable, str(custom)]}), encoding="utf8")
-    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PERSONAL_AGENT_AUTO_UPDATE="0", PERSONAL_AGENT_HOME=str(home), PERSONAL_AGENT_NO_BROWSER="1",
+    env = dict(os.environ, PERSONAL_AGENT_LEGACY_WEB="1", HOME=str(home), USERPROFILE=str(home), PERSONAL_AGENT_AUTO_UPDATE="0", PERSONAL_AGENT_HOME=str(home), PERSONAL_AGENT_NO_BROWSER="1",
                CODEX_BIN=str(fake), AGY_BIN=str(fake), DSH_BIN=str(fake), PYTHONUTF8="1")
     cmd = [sys.executable, str(program)]
     if program.suffix == ".exe":

@@ -38,6 +38,10 @@ dialog label{display:block;margin-top:15px;font-size:13px;color:#54576b}dialog s
 @media(max-width:1070px){#layout{grid-template-columns:212px minmax(0,1fr)}#right{display:none}#right.open{display:block;position:fixed;inset:0 0 0 auto;width:min(320px,95vw);z-index:4;box-shadow:0 0 40px #34305024}.narrow{display:inline-flex!important}}
 @media(max-width:730px){#layout{grid-template-columns:1fr}aside{display:none}aside.open{display:flex;position:fixed;inset:0 auto 0 0;width:min(285px,95vw);z-index:5;box-shadow:0 0 40px #34305024}.mobile{display:inline-flex!important}header{height:60px;padding:0 10px;gap:4px!important}header h2{font-size:16px}nav{padding:0 16px;gap:18px}.desk{display:none}.welcome h1{font-size:21px}#composer{padding:0 12px 12px}.suggest{margin-top:14px}.box small{display:none}textarea{font-size:16px}}
 dialog{max-height:90dvh;overflow:auto}dialog .scan{display:flex;align-items:center;justify-content:space-between;margin:6px 0;border-bottom:1px solid var(--line);padding:4px}dialog .scan select{width:64px;margin:0}dialog .scan input{width:auto;margin:0}dialog .scan button{font-size:12px;color:var(--violet)}
+#approvals:not(:empty){flex:none;max-height:42vh;overflow:auto;padding:10px 18px;background:#fff8e8;border-bottom:1px solid #eac986}
+.approval{padding:10px 12px;background:white;color:#302919;border:1px solid #efd39c;border-radius:12px;overflow-wrap:anywhere}
+.approval+.approval{margin-top:8px}.approval pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:17vh;overflow:auto;margin:8px 0;padding:9px;background:#f6f5f1;border-radius:8px;font:13px/1.5 monospace}
+.approval .row{flex-wrap:wrap}.approval summary{cursor:pointer;font-size:13px;margin:8px 0}
 </style></head>
 <body><div id="layout">
 <aside id="side"><div class="brand row"><span class="mark" data-icon="logo"></span><span class="grow">Personal Agent</span><button class="mobile" data-icon="x" data-act="side" title="关闭"></button></div>
@@ -50,7 +54,8 @@ dialog{max-height:90dvh;overflow:auto}dialog .scan{display:flex;align-items:cent
 <main>
 <header class="row"><button class="mobile" data-act="side" data-icon="menu" title="房间列表"></button><div class="grow ell"><h2 class="ell" id="title">工作台</h2><small id="status"></small></div>
 <button class="outline" data-act="transfer" data-icon="swap" id="pass">交接任务</button><button class="narrow" data-icon="team" data-act="right" title="成员与额度"></button></header>
-<nav><button data-tab="chat" data-icon="chat" class="active">对话</button><button data-tab="tasks" data-icon="check">任务</button><button data-tab="memory" data-icon="pin">公共记忆</button></nav>
+<nav><button data-act="approvalMode" id="approvalMode" hidden></button><button data-tab="chat" data-icon="chat" class="active">对话</button><button data-tab="tasks" data-icon="check">任务</button><button data-tab="memory" data-icon="pin">公共记忆</button></nav>
+<div id="approvals" aria-live="polite"></div>
 <div id="feed"></div>
 <div id="composer"><div class="box"><textarea id="draft" placeholder="给团队发消息，或选择一位成员…" maxlength="8000"></textarea>
 <div class="row"><select id="target" aria-label="收件人"></select><div class="grow"></div><small>Enter 发送 · Shift + Enter 换行</small><button id="stop" class="danger" data-act="stop" hidden>停止</button><button class="primary" id="send" data-act="send" data-icon="send" title="发送"></button></div></div></div>
@@ -96,18 +101,32 @@ function msg(n){
  text=text.replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>')
  return '<div class="msg '+(mine?'mine':'')+'">'+avatar(n.author)+'<div><div class="meta"><b>'+(mine?'我':esc(n.author))+dest+'</b><small>'+new Date(n.created*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})+'</small></div><div class="body">'+text+'</div></div></div>'
 }
+function approvalCard(a){
+ const d=a.details,t=d.toolCall||{},input=t.rawInput||{}
+ const command=d.message?{message:d.message,arguments:d._meta?.tool_params}:d.command||input.command||input.CommandLine||input.commandLine||(t.title?{title:t.title,args:t.args||input}:null)||d.grantRoot||d.permissions||d.changes||d.networkApprovalContext||a.method
+ const show=v=>esc(typeof v=='string'?v:JSON.stringify(v,null,2))
+ return '<article class="approval"><div class="row"><b>'+esc(a.member)+' · 等待你的授权</b><small>'+esc(a.method)+'</small></div><pre dir="ltr">'+show(command)+'</pre><small>工作目录 '+show(d.cwd||input.Cwd||input.cwd||a.cwd)+'</small>'+
+ (d.reason?'<p>'+show(d.reason)+'</p>':'')+'<details><summary>查看完整请求和权限范围</summary><pre dir="ltr">'+show(d)+'</pre></details><div class="row">'+
+ a.options.map(v=>'<button class="'+(v.startsWith('允许')?'primary':'outline')+'" data-act="decide" data-val="'+esc(v)+'" data-member="'+esc(a.member)+'" data-id="'+esc(a.id)+'">'+esc(v)+'</button>').join('')+'</div></article>'
+}
 function render(){
  const s=state,feed=$('feed')
+ paint('approvals',(s?.approvals||[]).map(approvalCard).join(''))
  $('title').textContent=room||'工作台'
  $('status').textContent=s?(s.busy?'团队工作中':'团队空闲')+' · '+s.members.length+' 位成员':'本地运行'
+ $('draft').placeholder=s?.approval_mode=='trusted'?'自动授权中 · 命令、文件、网络及工具调用可直接执行。仅发送可信任务。':'给团队发消息，或选择一位成员…'
  $('composer').hidden=!s||tab!='chat';$('stop').hidden=!s?.busy;$('pass').disabled=!s||s.busy||s.members.filter(m=>m.state!='paused').length<2
  $('addMember').hidden=!s||s.members.length>=6
  $('addMember').disabled=!!s?.busy
+ $('approvalMode').hidden=!s?.approval_mode
+ $('approvalMode').disabled=!!s?.busy
+ $('approvalMode').textContent=({ask:'逐项审批',board:'看板免审',trusted:'自动授权'})[s?.approval_mode]||''
+ $('approvalMode').style.color=s?.approval_mode=='trusted'?'#ae421a':''
  $('policy').hidden=!s
  $('policy').disabled=!!s?.busy
  $('policy').textContent=s?.auto.allowed?.length?'自主组队 · 上限 '+s.auto.limit+' 人':'邀请设置 · 逐次确认'
  $('count').textContent=s?.members.length||0
- paint('members',s?s.members.map(m=>'<div class="member"><div class="row">'+avatar(m.provider)+'<div class="grow"><b>'+esc(m.name)+'</b><br><small>'+esc(m.provider)+' · <i class="dot '+(m.state=='running'?'':'quiet')+'"></i> '+({paused:'已暂停',running:'工作中',failed:'上次调用失败',idle:'待命'}[m.state]||esc(m.state))+'</small></div><button title="管理成员" data-act="manage" data-val="'+esc(m.name)+'" '+(s.busy?'disabled':'')+'>•••</button><button '+(m.state=='paused'?'disabled':'')+' data-act="direct" data-val="'+esc(m.name)+'" title="发消息">'+icon('chat')+'</button></div><button class="choice" '+(!['codex','agy','dsh','claude'].includes(m.provider)?'disabled':'')+' data-act="model" data-val="'+esc(m.name)+'"><span class="ell">'+(m.model=='default'?(!['codex','agy','dsh','claude'].includes(m.provider)?'本机配置':m.provider=='dsh'?'deepseek-flash':'CLI 默认模型'):esc(m.model))+' · '+(m.effort=='default'?'默认':esc(m.effort))+'</span>'+icon('down')+'</button><small>'+m.turns+' 次调用 · '+(m.tokens?m.tokens.toLocaleString()+' tokens':'用量未上报')+'</small></div>').join(''):'<p class="muted">新建房间后选择模型</p>')
+ paint('members',s?s.members.map(m=>'<div class="member"><div class="row">'+avatar(m.provider)+'<div class="grow"><b>'+esc(m.name)+'</b><br><small>'+esc(m.provider)+' · <i class="dot '+(m.state=='running'?'':'quiet')+'"></i> '+({approval:'等待审批',paused:'已暂停',running:'工作中',failed:'上次调用失败',idle:'待命'}[m.state]||esc(m.state))+'</small></div><button title="管理成员" data-act="manage" data-val="'+esc(m.name)+'" '+(s.busy?'disabled':'')+'>•••</button><button '+(m.state=='paused'?'disabled':'')+' data-act="direct" data-val="'+esc(m.name)+'" title="发消息">'+icon('chat')+'</button></div><button class="choice" '+(!['codex','agy','dsh','claude'].includes(m.provider)?'disabled':'')+' data-act="model" data-val="'+esc(m.name)+'"><span class="ell">'+(m.model=='default'?(!['codex','agy','dsh','claude'].includes(m.provider)?'本机配置':m.provider=='dsh'?'deepseek-flash':'CLI 默认模型'):esc(m.model))+' · '+(m.effort=='default'?'默认':esc(m.effort))+'</span>'+icon('down')+'</button><small>'+m.turns+' 次调用 · '+(m.tokens?m.tokens.toLocaleString()+' tokens':'用量未上报')+'</small></div>').join(''):'<p class="muted">新建房间后选择模型</p>')
  paint('preview',s?.pins.length?s.pins.slice(-3).map(p=>'<p class="ell" style="margin-top:8px">'+esc(p.body)+'</p>').join(''):'<small>固定目标和约定，所有成员每轮都能读到。</small>')
  if(s){
   const selected=$('target').value
@@ -127,7 +146,7 @@ async function list(){
  const r=await api('rooms')
  $('ver').textContent='本机运行 · '+r.version
  if(!room&&r.rooms.length)await choose(r.rooms[0])
- paint('rooms',r.rooms.map(n=>'<button data-act="room" data-val="'+esc(n)+'" class="'+(n==room?'active':'')+'">'+icon('chat')+'<span class="ell grow" style="text-align:left">'+esc(n)+'</span>'+(r.active.includes(n)?'<i class="dot"></i>':'')+'</button>').join('')||'<small>还没有房间</small>')
+ paint('rooms',r.rooms.map(n=>'<button data-act="room" data-val="'+esc(n)+'" class="'+(n==room?'active':'')+'">'+icon('chat')+'<span class="ell grow" style="text-align:left">'+esc(n)+'</span>'+(r.pending?.[n]?'<small>待审批 '+r.pending[n]+'</small>':r.active.includes(n)?'<i class="dot"></i>':'')+'</button>').join('')||'<small>还没有房间</small>')
  if(!room)render()
 }
 async function choose(n){
@@ -296,6 +315,27 @@ async function act(a,v,b){
  }
  if(a=='quit'&&confirm('退出本机网页服务？')){await api('quit');stopped=true;document.body.innerHTML='<div class="welcome"><h2>本地服务已关闭</h2><p>可以关闭此标签页。</p></div>';return}
  if(!state){if(a!='quit')toast('请先创建房间');return}
+ if(a=='approvalMode'){
+  const original=room
+  return form('权限设置 · '+room,'<p>仅影响此网页服务启动的 Codex 和 AGY 成员。关闭服务后恢复默认。</p><select id="access">'+
+   [['trusted','自动授权（默认）'],['board','仅看板免审'],['ask','逐项审批']].map(([k,t])=>'<option value="'+k+'" '+(state.approval_mode==k?'selected':'')+'>'+t+'</option>').join('')+'</select>'+
+   '<p>看板免审包括认领、读写、唤醒和邀请。唤醒可能消耗订阅额度。逐项审批时，客户端发来的请求都会显示。</p><p>自动授权会同意命令、文件、网络和 MCP 工具请求，可能删除文件、联网或使用本机账号。仅用于你信任的项目与成员。厂商和系统的强制限制仍然生效。</p>','应用',async()=>{
+    const mode=$('access').value
+    if(original!=room)throw Error('房间已切换')
+    if(mode=='trusted'&&!confirm('允许本房间的 Codex 和 AGY 自动批准命令、文件、网络及 MCP 工具请求？这可能修改或删除文件。'))return
+    await api('approval_mode',{mode})
+   })
+ }
+ if(a=='decide'){
+  const card=state.approvals.find(x=>x.id==b.dataset.id)
+  if(!card)return toast('审批已失效')
+  if(v=='本次调用允许常规看板操作'&&!confirm('仅在 '+card.member+' 本次调用内，允许读取、发进展、建任务、认领、完成、释放、等待和发现成员。唤醒、邀请、命令与文件操作仍逐项确认。是否允许？'))return
+  if(!['拒绝','取消请求','取消本轮','本次调用允许常规看板操作'].includes(v)&&!confirm('请核对 '+card.member+' 的完整请求，确认'+v+'？\n'+JSON.stringify(card.details,null,2)))return
+  b.disabled=true
+  try{await api('decide',{member:card.member,id:card.id,choice:v});toast('已提交决定，等待客户端结果')}
+  finally{b.disabled=false;await poll()}
+  return
+ }
  if(a=='direct'||a=='idea'){
   showTab('chat');$('right').classList.remove('open')
   if(a=='direct')$('target').value=v

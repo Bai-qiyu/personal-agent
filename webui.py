@@ -11,6 +11,7 @@ import time
 import webbrowser
 
 import board
+import member_mcp
 import runtime
 import subscriptions
 import releases
@@ -23,6 +24,8 @@ class Workspace:
         self.root = app.HOME / "rooms"
         self.lock = threading.RLock()
         self.jobs = {}
+        self.board_url = None
+        self.modes = {}
         self.last_visit = time.monotonic()
         self.closing = threading.Event()
 
@@ -34,7 +37,22 @@ class Workspace:
             raise ValueError("房间路径异常")
         return path
 
+    def turns(self, name):
+        if name in self.jobs:
+            for turn in self.jobs[name][1].active.values():
+                if hasattr(turn, "approvals") and turn.proc.poll() is None:
+                    yield turn
+
+    def mcp(self, auth, message):
+        with self.lock:
+            for name in self.jobs:
+                for turn in self.turns(name):
+                    if secrets.compare_digest(auth, ("Bearer " + turn.token).encode()):
+                        return member_mcp.handle(self.check(name), turn.name, message)
+        raise PermissionError("Inactive member")
+
     def snapshot(self, path, after):
+        approvals = [a for t in self.turns(path.name) for a in t.approvals()]
         with board.database(path, False) as db:
             config = json.loads(db.execute("SELECT config FROM room").fetchone()[0])
             stats = {r[0]: json.loads(r[1]) for r in db.execute("SELECT name,stats FROM usage")}
@@ -42,6 +60,8 @@ class Workspace:
             members = []
             for m in db.execute("SELECT name,state,turns FROM members ORDER BY rowid"):
                 name = m["name"]
+                if any(a["member"] == name for a in approvals):
+                    m = dict(m, state="approval")
                 s = stats.get(name, {})
                 members.append(dict(m, provider=team[name], model=s.get("model") or "default", effort=s.get("effort") or "default",
                                     undo=name in config.get("previous", {}), seconds=s.get("active_seconds",0),
@@ -52,7 +72,8 @@ class Workspace:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invitations'").fetchone():
                 invitations = {r[0]: r[1] for r in db.execute("SELECT note,status FROM invitations")}
             slots = {p: board.next_name(config, p) for p in set(config.get("serials", {})) | set(team.values())}
-            return dict(members=members, notes=notes, pins=board.memory(db), tasks=tasks, next_members=slots,
+            return dict(approval_mode=self.modes.get(path.name, "trusted") if self.board_url else None,
+                        approvals=approvals, members=members, notes=notes, pins=board.memory(db), tasks=tasks, next_members=slots,
                         invitations=invitations, auto=config.get("auto", {}),
                         busy=path.name in self.jobs or any(m["state"]=="running" for m in members))
 
@@ -82,7 +103,8 @@ class Workspace:
                 paths = [p for p in self.root.glob("*") if runtime.valid_room(p.name) and not p.is_symlink()
                          and (p/"board.db").is_file() and not (p/"board.db").is_symlink()]
                 paths.sort(key=lambda p: (p/"board.db").stat().st_mtime, reverse=True)
-                return dict(rooms=[p.name for p in paths], version=self.app.VERSION, active=list(self.jobs))
+                return dict(rooms=[p.name for p in paths], version=self.app.VERSION, active=list(self.jobs),
+                            pending={n: sum(len(t.approvals()) for t in self.turns(n)) for n in self.jobs})
             path = self.check(name)
             if op == "create":
                 if path.exists():
@@ -103,6 +125,18 @@ class Workspace:
                 raise ValueError("请在房间空闲时添加成员")
             if op == "state":
                 return self.snapshot(path, int(data.get("after",0)))
+            if op == "approval_mode":
+                mode = data["mode"]
+                if name in self.jobs or not self.board_url or mode not in ("ask", "board", "trusted"):
+                    raise ValueError("请在房间空闲时选择有效审批模式")
+                self.modes[name] = mode
+                return {}
+            if op == "decide":
+                for turn in self.turns(name):
+                    if turn.name == data["member"]:
+                        turn.decide(data["id"], data["choice"])
+                        return {}
+                raise ValueError("审批已结束")
             if op == "folder":
                 if runtime.WINDOWS:
                     os.startfile(path)
@@ -119,6 +153,8 @@ class Workspace:
                 args = stack.enter_context(self.app.open_room(argparse.Namespace(room=name)))
                 try:
                     room = self.app.Room(*args, interactive=True)
+                    room.board_url = self.board_url
+                    room.approval_mode = self.modes.get(name, "trusted")
                 except BaseException:
                     stack.close()
                     raise
@@ -203,12 +239,33 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/member-mcp":
+            return self.respond(405, {})
         if self.path != "/" or self.headers.get("Host") != self.server.host:
             return self.respond(404, {})
         self.respond(200, __loader__.get_data(str(Path(__file__).with_name("ui.html"))), True)
 
     def do_POST(self):
         s = self.server
+        if self.path == "/member-mcp":
+            if self.headers.get("Host") != s.host or self.headers.get("Origin"):
+                return self.respond(403, {})
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= 1024 * 1024:
+                    return self.respond(413, {})
+                msg = json.loads(self.rfile.read(size))
+                result = s.workspace.mcp(self.headers.get("Authorization", "").encode(), msg)
+            except PermissionError:
+                return self.respond(403, {})
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self.respond(400, {})
+            if result is None:
+                self.send_response(202)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self.respond(200, result)
         if (self.path != "/api" or self.headers.get("Host") != s.host
                 or self.headers.get("Origin") != "http://"+s.host
                 or not secrets.compare_digest(self.headers.get("X-Session","").encode(),s.token.encode())):
@@ -236,6 +293,8 @@ def launch(app):
     with ThreadingHTTPServer(("127.0.0.1",0), Handler) as server:
         w = server.workspace = Workspace(app)
         server.host = "127.0.0.1:"+str(server.server_port)
+        if os.environ.get("PERSONAL_AGENT_LEGACY_WEB") != "1":
+            w.board_url = "http://" + server.host + "/member-mcp"
         server.token = secrets.token_urlsafe(32)
         url = "http://"+server.host+"/#"+server.token
         threading.Thread(target=w.run,args=(server,),daemon=True).start()

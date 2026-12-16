@@ -19,9 +19,11 @@ jobs:
       - run: python test_releases.py
       - run: python smoke.py
       - run: python web_smoke.py
+      - run: python native_smoke.py
       - run: python build.py
       - run: python smoke.py dist/personal-agent.pyz
       - run: python web_smoke.py dist/personal-agent.pyz
+      - run: python native_smoke.py dist/personal-agent.pyz
       - shell: bash
         run: cd dist && sha256sum -c SHA256SUMS
       - if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows' && matrix.python == '3.14'
@@ -31,3 +33,4 @@ jobs:
           python smoke.py dist/personal-agent.exe
           python -m PyInstaller --onefile --windowed --name personal-agent-web --add-data "LICENSE;." --add-data "ui.html;." main.py
           python web_smoke.py dist/personal-agent-web.exe
+          python native_smoke.py dist/personal-agent-web.exe
