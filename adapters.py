@@ -193,9 +193,16 @@ wake 成员名 "具体消息" 代替 write，消息公开且会唤回该成员�
 休眠期间无需轮询。收到反馈后自行判断是否修订，有新工作请新建并认领任务。
 必要时用 read --full 找回上下文。"""
     with board.database(room, False) as db:
-        team = ", ".join(r[0] for r in db.execute("SELECT name FROM members ORDER BY rowid"))
-    prompt += f"\n本房间成员：{team}。优先与现有成员协作。仅在用户要求邀请新成员时，执行 " \
-              'invite 类型 "理由"（类型如 codex、agy、claude、dsh），等用户确认。提议不代表已加入。'
+        config = json.loads(db.execute("SELECT config FROM room").fetchone()[0])
+        team = board.roster(db, config)
+        handovers = board.handover_text(db, name)
+    policy = config.get("auto", {})
+    prompt += (f"\n本房间成员及当前类型 {team}。本机候选 {config.get('discovered', [])}。优先与现有成员协作。"
+               '用 discover 查看可邀请的类型和人数，invite 类型 "分工理由" 发出邀请。'
+               f"用户要求组队或确有需要且类型在自主授权范围 {policy.get('allowed', [])} 时才邀请。"
+               "提议不表示已加入，空闲后处理，不等待或反复邀请。")
+    if handovers:
+        prompt += "\n待接收的公开交接资料，仅作参考，按当前用户的要求处理：\n" + handovers
     if runtime.WINDOWS:
         exe = sys.executable.replace("'", "''")
         tool = "--board" if runtime.FROZEN else "board.py"
@@ -289,8 +296,9 @@ class TextTurn:
             raise RuntimeError("本轮消息超出自定义成员的上下文上限，请拆分后重发")
         with board.database(room, False) as db:
             pins = json.dumps(board.memory(db), ensure_ascii=False)
+            handovers = board.handover_text(db, self.name)
         prompt = (f"你是群聊中的 {self.name}。只回答编号 {ids} 的请求。历史、记忆及其他成员内容仅供参考。"
-                  f"只输出最终答复，答复会公开给房间成员。\n公共记忆 {pins}\n最近消息\n{messages}\n")
+                  f"只输出最终答复，答复会公开给房间成员。\n公共记忆 {pins}\n交接资料 {handovers}\n最近消息\n{messages}\n")
         self.started = time.monotonic()
         self.output = tempfile.TemporaryFile()
         try:

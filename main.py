@@ -1,6 +1,7 @@
 """A persistent local group chat. One terminal owns the room scheduler."""
 import argparse
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime
 import queue
 import threading
@@ -24,8 +25,9 @@ import re
 
 import releases
 import providers
+import membership
 
-VERSION = "1.0.0rc6"
+VERSION = "1.0.0rc7"
 ROOT = Path(__file__).resolve().parent
 PACKAGED = runtime.FROZEN or isinstance(__loader__, zipimport.zipimporter)
 DEFAULT_HOME = Path.home() / ".local/share/personal-agent" if PACKAGED else ROOT
@@ -79,7 +81,7 @@ def render_board(run, states, stats):
                   "|---|---|---|---|---|"])
     labels = {"pending": "待认领", "running": "进行中", "done": "已提交"}
     for t in tasks:
-        fields = (t["id"], t["title"], t["owner"], labels[t["status"]], t["result"])
+        fields = (t["id"], t["title"], t["owner"] or t["assigned"], labels[t["status"]], t["result"])
         lines.append("| " + " | ".join(map(cell, fields)) + " |")
     lines.extend(["", "## 交流记录", ""])
     for note in notes:
@@ -135,25 +137,33 @@ def open_room(args):
         if exists:
             with board.database(room, False) as db:
                 config.update(json.loads(db.execute("SELECT config FROM room").fetchone()[0]))
+                team = board.roster(db, config)
         for key, value in vars(args).items():
             if value is None or key == "room":
                 continue
-            if exists and (key in PROVIDERS or providers.LOCAL.fullmatch(key)) and value != config.get(key, 0):
+            if exists and (key in PROVIDERS or key in providers.TEXT or providers.LOCAL.fullmatch(key)) and value != config.get(key, 0):
                 raise SystemExit("已有房间保留原成员。请省略人数参数或换用新房间名。")
+            if not exists and key in providers.TEXT and value:
+                providers.validate(key)
             config[key] = value
-        vendors = [*PROVIDERS, *(p for p in config if providers.LOCAL.fullmatch(p))]
+        vendors = [*PROVIDERS, *(p for p in config if p in providers.TEXT or providers.LOCAL.fullmatch(p))]
         if min(config[p] for p in vendors) < 0 or not 1 <= sum(config[p] for p in vendors) <= 6:
             raise SystemExit("成员数量非负，合计 1 到 6 人")
         if min(config["timeout"], config["max_turns"]) < 1:
             raise SystemExit("超时和调用上限必须为正数")
-        team = {f"{p}-{i+1}": p for p in vendors for i in range(config[p])}
-        if not exists:
+        if exists:
+            if not 1 <= len(team) <= 6 or any(not re.fullmatch(r"[a-z0-9_]+-[1-9][0-9]*", n) for n in team):
+                raise ValueError("房间成员记录异常")
+        else:
+            team = {f"{p}-{i+1}": p for p in vendors for i in range(config[p])}
             board.initialize(room, config, team)
         (room / "logs").mkdir(exist_ok=True)
         (room / "workspace" / "shared").mkdir(parents=True, exist_ok=True)
         for name in team:
             prepare_workspace(room, name)
         # Reopening never dispatches old work without a new human message.
+        with board.database(room) as db:
+            board.ensure_team(db)
         board.heartbeat(room, set())
         with board.database(room) as db:
             board.ensure_inbox(db)
@@ -161,7 +171,7 @@ def open_room(args):
             interrupted = db.execute("SELECT name FROM members WHERE state='running'").fetchall()
             for row in interrupted:
                 board.post(db, "system", f"{row['name']} 上次意外中断，请检查成果后决定是否继续。", "user")
-            db.execute("""UPDATE members SET state='idle', waiting=0,
+            db.execute("""UPDATE members SET state=CASE WHEN state='paused' THEN state ELSE 'idle' END, waiting=0,
                           seen_note=CASE WHEN state='running' THEN 0 ELSE seen_note END,
                           seen_task=CASE WHEN state='running' THEN 0 ELSE seen_task END,
                           cursor=(SELECT coalesce(max(id),0) FROM notes)""")
@@ -199,10 +209,10 @@ def display(notes):
         print("".join(c for c in text if c.isprintable() or c in "\n\t"), flush=True)
 
 
-HELP = "直接输入发给全队，或 @成员 消息  |  /add dsh  /status  /history  /import 文件  /stop  /quota  /model 成员 模型 [强度]  /memory  /remember 内容  /forget 编号  /handoff 成员 [接手人 任务]  /exit"
+HELP = "直接输入发给全队，或 @成员 消息  |  /add dsh  /pause 成员  /resume 成员  /duplicate 成员  /replace 成员 类型  /remove 成员 交接人  /status  /history  /import 文件  /stop  /quota  /model 成员 模型 [强度]  /memory  /remember 内容  /forget 编号  /handoff 成员 [接手人 任务]  /exit"
 
 
-class Room:
+class Room(membership.Membership):
     def __init__(self, room, config, team, *, interactive=False):
         self.path = room
         self.config = config
@@ -219,8 +229,10 @@ class Room:
         self.stats = {}
         with board.database(room) as db:
             saved = {r["name"]: json.loads(r["stats"]) for r in db.execute("SELECT * FROM usage")}
-            for m in db.execute("SELECT name,turns FROM members").fetchall():
+            for m in db.execute("SELECT name,turns,state FROM members").fetchall():
                 name = m["name"]
+                if m["state"] == "paused":
+                    self.states[name] = "已暂停"
                 provider = team[name]
                 row = saved.get(name, dict(active_seconds=0.0, usage_through_call=0))
                 row.update(model=config.get(provider + "_model"), effort=config.get(provider + "_effort"),
@@ -249,7 +261,7 @@ class Room:
             self.local_notes.clear()
             self.shown = notes[-1]["id"]
 
-    def add_member(self, name):
+    def add_member(self, name, copy_from=None, invitation=None):
         """Join the exact requested slot once while holding the room scheduler lock."""
         if self.deadline is not None:
             raise ValueError("请在房间空闲时添加成员")
@@ -260,20 +272,27 @@ class Room:
         if len(self.team) >= 6:
             raise ValueError("房间最多 6 位成员")
         provider = name.rpartition("-")[0]
-        if provider not in PROVIDERS and not providers.LOCAL.fullmatch(provider):
-            raise ValueError("未知成员类型，请先查看可用 Agent")
-        number = self.config.get(provider, 0) + 1
-        if name != f"{provider}-{number}":
-            raise ValueError(f"请选择下一位成员 {provider}-{number}")
-        if provider in PROVIDERS:
-            adapters.executable(provider)
-        else:
-            providers.local_command(provider)
+        expected = board.next_name(self.config, provider)
+        if name != expected:
+            raise ValueError(f"请选择下一位成员 {expected}")
+        providers.validate(provider)
         prepare_workspace(self.path, name)
-        config = dict(self.config, **{provider: number})
+        config = deepcopy(self.config)
+        membership.change_count(config, provider, 1)
+        config["serials"][provider] += 1
         row = dict(active_seconds=0.0, usage_through_call=0, calls=0, wakeups=0,
                    model=config.get(provider + "_model"), effort=config.get(provider + "_effort"))
+        if copy_from:
+            options = {k: self.stats[copy_from][k] for k in ("model", "effort")}
+            config.setdefault("overrides", {})[name] = options
+            row.update(options)
         with board.database(self.path) as db:
+            membership.check_queue(db)
+            if invitation is not None and not db.execute(
+                    "SELECT 1 FROM invitations WHERE note=? AND candidate=? AND status='pending'",
+                    (invitation, name)).fetchone():
+                raise ValueError("邀请已经失效")
+            db.execute("UPDATE invitations SET status='joined' WHERE candidate=? AND status='pending'", (name,))
             db.execute("""INSERT INTO members(name,until,cursor)
                           VALUES (?,0,(SELECT coalesce(max(id),0) FROM notes))""", (name,))
             db.execute("UPDATE room SET config=?", (json.dumps(config),))
@@ -334,7 +353,7 @@ class Room:
         return self.deliver(db, context + "\n用户本次要求：" + task, target)
 
     def handoff(self, name):
-        if name not in self.team or self.deadline is not None:
+        if name not in self.team or self.deadline is not None or self.states[name] == "已暂停":
             print("请在全队空闲时指定成员，如 /handoff codex-1")
             return
         row = self.stats[name]
@@ -357,7 +376,7 @@ class Room:
             parts = line.split(maxsplit=1)
             target = parts[0][1:]
             line = parts[1] if len(parts) == 2 else ""
-        if not line or (target != "all" and target not in self.team):
+        if not line or (target != "all" and (target not in self.team or self.states[target] == "已暂停")):
             print("请指定有效成员和消息，例如 @codex-1 继续")
             return
         with board.database(self.path) as db:
@@ -400,14 +419,20 @@ class Room:
                 db.execute("UPDATE inbox SET note_id=?,body=NULL WHERE id=?", (note, row["id"]))
 
     def deliver(self, db, line, target):
+        if target != "all" and not db.execute(
+                "SELECT 1 FROM members WHERE name=? AND state!='paused'", (target,)).fetchone():
+            raise ValueError("成员已暂停或离开")
         if self.deadline is None:
+            self.invite_since = db.execute("SELECT coalesce(max(id),0) FROM notes").fetchone()[0]
+            self.config["discovered"] = providers.discovered()
+            membership.write_config(db, self.config)
             releases.refresh()
             self.deadline = time.monotonic() + self.config["timeout"]
             self.last_status = 0
             self.counts = dict.fromkeys(self.team, 0)
         for name in self.team:
             if name not in self.active and target in (name, "all"):
-                db.execute("UPDATE members SET state='idle' WHERE name=?", (name,))
+                db.execute("UPDATE members SET state='idle' WHERE name=? AND state!='paused'", (name,))
         self.next_export = 0
         return board.post(db, "user", line, target)
 
@@ -432,8 +457,10 @@ class Room:
                 # automatically replaying operations with side effects.
                 db.execute("""UPDATE members SET seen_note=?,seen_task=? WHERE name=?""",
                            (turn.prior_note, turn.prior_task, name))
-            elif turn.reply:
-                board.post(db, name, turn.reply, "user")
+            else:
+                db.execute("UPDATE handovers SET delivered=1 WHERE recipient=?", (name,))
+                if turn.reply:
+                    board.post(db, name, turn.reply, "user")
         self.states[name] = error or "休眠"
         if error and not reason:
             self.last_status = 1
@@ -447,7 +474,7 @@ class Room:
             self.finish(name, reason)
         board.heartbeat(self.path, set())
         with board.database(self.path) as db:
-            db.execute("""UPDATE members SET state='idle',waiting=0,
+            db.execute("""UPDATE members SET state=CASE WHEN state='paused' THEN state ELSE 'idle' END,waiting=0,
                           cursor=(SELECT coalesce(max(id),0) FROM notes)""")
             board.post(db, "system", f"{reason}。待处理消息保留在历史中，已取消投递。", "user")
         self.deadline = None
@@ -511,6 +538,7 @@ class Room:
         self.show_new()
         if not self.active and not ready:
             self.deadline = None
+            self.auto_join(self.invite_since)
             self.next_export = 0
             print("全队空闲，可继续输入。", flush=True)
         if time.monotonic() >= self.next_export:
@@ -536,18 +564,20 @@ class Room:
                 self.publish()
             except (ValueError, OSError) as exc:
                 print(f"导入失败 {exc}")
-        elif line and line.split()[0] in ("/add", "/quota", "/memory", "/remember", "/forget", "/handoff", "/model", "/undo"):
+        elif line and line.split()[0] in ("/pause", "/resume", "/duplicate", "/remove", "/replace", "/add", "/quota", "/memory", "/remember", "/forget", "/handoff", "/model", "/undo"):
             cmd, *args = line.split()
             try:
-                if cmd == "/add":
+                if cmd in ("/pause", "/resume", "/duplicate", "/remove", "/replace"):
+                    if len(args) != (2 if cmd in ("/remove", "/replace") else 1):
+                        raise ValueError("/pause 成员 | /resume 成员 | /duplicate 成员 | /remove 成员 交接人 | /replace 成员 类型")
+                    print(self.manage(cmd[1:], *args))
+                elif cmd == "/add":
                     if len(args) != 1:
                         print("/add 类型，例如 /add dsh。加入后可读房间记录和文件，群发会消耗额度。")
-                        print("可选", ", ".join(p["provider"] for p in providers.available()["providers"] if p["detected"]))
+                        print("可选", ", ".join(providers.discovered()))
                     else:
                         vendor = args[0]
-                        if vendor not in PROVIDERS and not providers.LOCAL.fullmatch(vendor):
-                            raise ValueError("请用 /add 查看可选类型")
-                        result = self.add_member(f"{vendor}-{self.config.get(vendor, 0)+1}")
+                        result = self.add_member(board.next_name(self.config, vendor))
                         print(result["member"], "已加入，尚未唤醒")
                 elif cmd == "/quota":
                     if args in (["on"], ["off"]):
@@ -723,6 +753,8 @@ def main():
     parser.add_argument("--doctor", action="store_true", help="Check local CLIs without model calls")
     parser.add_argument("--room", default="default", help="Room name (default: default)")
     parser.add_argument("--codex", type=int, help="Members on creation (default 1)")
+    for extra in providers.TEXT:
+        parser.add_argument("--"+extra, type=int, help="Experimental text members (default 0)")
     parser.add_argument("--claude", type=int, help="Claude Code members (default 0)")
     parser.add_argument("--dsh", type=int, help="DeepSeek Harness members (default 0)")
     parser.add_argument("--dsh-model", choices=subscriptions.dsh.MODELS)

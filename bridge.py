@@ -32,9 +32,14 @@ TOOLS = {
                    "and files. No wakeup. Check read_messages and list_providers first. Use the next "
                    "exact name, e.g. dsh-1 or codex-2. Repeating the same name is safe.",
                    dict(room=STRING, member=STRING), ["room", "member"]),
+    "manage_member": ("With explicit user consent, pause, resume, duplicate, replace or remove a member "
+                      "in an idle room. For remove specify target as another active member to receive "
+                      "the handoff. For replace specify target as provider ID. No model calls.",
+                      dict(room=STRING, action=STRING, member=STRING, target=STRING),
+                      ["room", "action", "member"]),
     "list_rooms": ("List local rooms.", {}, []),
-    "create_room": ("Create a room. Specify codex, agy, claude, dsh counts. Defaults 1,1,0,0. Total 1-6.",
-                    dict(room=STRING, codex=NUMBER, agy=NUMBER, claude=NUMBER, dsh=NUMBER), ["room"]),
+    "create_room": ("Create a room. Default 1 codex + 1 agy. Other counts default to zero. Total 1-6.",
+                    dict(room=STRING, codex=NUMBER, agy=NUMBER, claude=NUMBER, dsh=NUMBER, gemini=NUMBER, opencode=NUMBER, copilot=NUMBER), ["room"]),
     "import_history": ("Save explicitly selected text as reference only. No model call or file access by path.",
                        dict(room=STRING, text=STRING), ["room", "text"]),
     "send_message": ("Send a user message and start billable CLI work. Target defaults to all. "
@@ -64,8 +69,11 @@ def unlocked(path):
 def send(path, target, body, source=None):
     key = uuid.uuid4().hex
     with board.database(path) as db:
-        if target != "all" and not db.execute("SELECT 1 FROM members WHERE name=?", (target,)).fetchone():
-            raise ValueError("成员不存在")
+        if target != "all" and not db.execute(
+                "SELECT 1 FROM members WHERE name=? AND state!='paused'", (target,)).fetchone():
+            raise ValueError("成员不存在或已暂停")
+        if source and not db.execute("SELECT 1 FROM members WHERE name=?", (source,)).fetchone():
+            raise ValueError("交接来源已离开")
         board.ensure_inbox(db)
         db.execute("DELETE FROM inbox WHERE expires<=?", (time.time(),))
         db.execute("INSERT INTO inbox(id,target,body,expires) VALUES (?,?,?,?)",
@@ -147,8 +155,11 @@ def call(app, name, args):
         return {"memory": pins}
     if name == "room_quota":
         with board.database(path, False) as db:
-            team = {r[0]: r[0].rsplit("-", 1)[0] for r in db.execute("SELECT name FROM members")}
+            team = board.roster(db, json.loads(db.execute("SELECT config FROM room").fetchone()[0]))
         return {"report": app.subscriptions.report(team)}
+    if name == "manage_member":
+        with app.open_room(argparse.Namespace(room=room)) as values:
+            return app.Room(*values, interactive=True).manage(args["action"], args["member"], args.get("target"))
     if name == "add_member":
         with app.open_room(argparse.Namespace(room=room)) as values:
             return app.Room(*values, interactive=True).add_member(args["member"])
@@ -179,8 +190,11 @@ def call(app, name, args):
     after = args.get("after", 0)
     with board.database(path, False) as db:
         notes = [dict(r) for r in db.execute("SELECT * FROM notes WHERE id>? ORDER BY id LIMIT 51", (after,))]
-        members = [dict(r) for r in db.execute("SELECT name,state,turns FROM members")]
-    return dict(messages=notes[:50], members=members, more=len(notes)>50,
+        config = json.loads(db.execute("SELECT config FROM room").fetchone()[0])
+        team = board.roster(db, config)
+        members = [dict(r, provider=team[r["name"]]) for r in db.execute("SELECT name,state,turns FROM members")]
+        slots = {p: board.next_name(config, p) for p in set(config.get("serials", {})) | set(team.values())}
+    return dict(next_members=slots, messages=notes[:50], members=members, more=len(notes)>50,
                 after=notes[:50][-1]["id"] if notes else after)
 
 

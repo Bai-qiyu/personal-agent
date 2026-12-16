@@ -80,13 +80,15 @@ class Terminal:
             return
         counts = dict.fromkeys(self.app.PROVIDERS, 0)
         print("正在检测本机 CLI。同一 CLI 的成员可能共用账号额度。")
+        detected = self.app.providers.discovered()
+        counts.update({p: 0 for p in detected if p not in counts})
         for provider in counts:
             try:
-                adapters.executable(provider)
+                self.app.providers.validate(provider)
             except RuntimeError:
                 print(f"  {provider} 未找到，跳过")
                 continue
-            default = "0" if provider=="dsh" else "1"
+            default = "1" if provider in ("codex","agy","claude") else "0"
             value = self.ask(f"{provider} 人数（回车 {default}，0 不加入）") or default
             if value not in "0123456" or len(value) != 1:
                 raise ValueError("请输入 0 到 6 的整数")
@@ -109,10 +111,10 @@ class Terminal:
                     cfg = json.loads(db.execute("SELECT config FROM room").fetchone()[0])
                     for row in db.execute("SELECT name FROM members ORDER BY rowid"):
                         name = row[0]
-                        provider = name.rsplit("-", 1)[0]
+                        provider = cfg.get("bindings", {}).get(name, name.rsplit("-", 1)[0])
                         options = cfg.get("overrides", {}).get(name, {})
                         model = options.get("model", cfg.get(provider + "_model")) or "CLI 默认"
-                        print(f"    {name}  ·  {model}")
+                        print(f"    {name}  ·  {provider}  ·  {model}")
                     print(f"  公共记忆 {len(board.memory(db))} 条    ·    7–9 操作此房间")
             except (sqlite3.Error, ValueError, TypeError, AttributeError, OSError):
                 print("  无法读取预览，请选择其他房间。")
@@ -153,6 +155,7 @@ class Terminal:
                 self.divider()
                 print("  直接输入发给全队，@成员 单独唤醒。空行或 / 打开数字菜单。")
                 print("  /usage 额度   /model 模型   /memory 记忆   /handoff 交接")
+                print("  /pause 暂停   /resume 恢复   /duplicate 复制   /replace 替换   /remove 移除并交接")
                 print("  /history 完整记录   /help 帮助   /exit 首页")
             else:
                 self.action = "menu"
@@ -169,6 +172,7 @@ class Terminal:
                 self.actions(room)
                 print("  /usage 查看额度   /quota on|off 自动刷新   /status 用量")
                 print("  /model 选模型   /memory 查记忆   /handoff 交接   /add 添加成员")
+                print("  /pause 暂停   /resume 恢复   /duplicate 复制   /replace 替换   /remove 移除并交接")
                 print("  /history 完整记录   /import 文件   /stop 停止   /exit 首页")
                 self.action = "menu"
                 return True

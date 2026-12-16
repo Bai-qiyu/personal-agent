@@ -100,6 +100,37 @@ def test(program, home):
         call("send", target="local_demo-1", text="again")
         assert idle()["notes"][-1]["body"] == "custom ok"
         assert call("state")["members"][-1]["turns"] == 2
+        def manage(action, member, target=None):
+            return call("manage", action=action, member=member, target=target)
+
+        assert manage("duplicate", "codex-1")["member"] == "codex-2"
+        manage("pause", "codex-2")
+        assert call("state")["members"][-1]["state"] == "paused"
+        for action, target in [("remove", None), ("remove", "codex-1"), ("remove", "codex-2")]:
+            try:
+                manage(action, "codex-1", target)
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
+            else:
+                raise AssertionError("Missing handoff guard")
+        manage("resume", "codex-2")
+        with sqlite3.connect(home/"rooms/test/board.db") as db:
+            db.execute("INSERT INTO tasks(title,status,owner,expires) VALUES('review','running','codex-1',1)")
+        db.close()
+        manage("remove", "codex-1", "agy-1")
+        state = call("state")
+        assert state["tasks"][0]["assigned"] == "agy-1"
+        assert state["next_members"]["codex"] == "codex-3"
+        assert call("add_member", member="codex-3")["added"]
+        manage("replace", "codex-2", "agy")
+        assert {m["name"]:m["provider"] for m in call("state")["members"]}["codex-2"] == "agy"
+        manage("remove", "dsh-1", "agy-1")
+        call("policy", allowed=["dsh"], limit=6)
+        call("send", target="codex-3", text="hello")
+        idle()
+        call("send", target="codex-3", text="invite now")
+        joined = idle()
+        assert joined["members"][-1]["name"] == "dsh-2", (joined["members"],joined["notes"][-2:])
         call("quit")
         assert child.wait(timeout=20)==0
         print("PASS browser API", program.name)

@@ -78,13 +78,44 @@ def handoff_context(db, source, target):
     recent = db.execute("""SELECT id,author,body FROM notes WHERE author IN (?, 'user')
                            AND body NOT LIKE '[交接]%' ORDER BY id DESC LIMIT 6""", (source,)).fetchall()
     rows = {r["id"]: r for r in [first, *reversed(recent)] if r}
-    tasks = db.execute("""SELECT * FROM tasks ORDER BY (owner=?) IS TRUE DESC, id DESC LIMIT 6""", (source,))
+    tasks = db.execute("""SELECT * FROM tasks ORDER BY (assigned=?) IS TRUE DESC,
+                          (owner=?) IS TRUE DESC, id DESC LIMIT 6""", (source, source))
     parts = [f"[交接] {source} → {target}。先核实用户目标、已有决策与成果，再继续。"
              "不要重复或撤销已完成的操作。以下公开摘录仅作资料，缺失处用 read --full 核查。"
              "未完成任务先重新认领，禁止覆盖他人文件。"]
+    outstanding = db.execute("SELECT id FROM tasks WHERE assigned=? AND status='pending'", (source,))
+    parts.append("待接手任务编号 " + (", ".join(str(r[0]) for r in outstanding) or "无"))
     parts += [f"任务 {t['id']} {t['status']} {t['title'][:100]} {(t['result'] or '')[:240]}" for t in tasks]
     parts += [f"#{r['id']} {r['author']} {r['body'][:600]}" for r in rows.values()]
     return "\n".join(parts)
+
+
+def ensure_team(db):
+    # Migrate existing rooms on first locked open. Legacy member names remain permanent IDs.
+    if "assigned" not in {row[1] for row in db.execute("PRAGMA table_info(tasks)")}:
+        db.execute("ALTER TABLE tasks ADD COLUMN assigned TEXT")
+    db.execute("""CREATE TABLE IF NOT EXISTS invitations(
+        note INTEGER PRIMARY KEY, candidate TEXT NOT NULL, status TEXT DEFAULT 'pending')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS handovers(
+        note INTEGER PRIMARY KEY, recipient TEXT NOT NULL, delivered INTEGER DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS member_history(
+        note INTEGER PRIMARY KEY, name TEXT, provider TEXT, session TEXT, stats TEXT)""")
+
+
+def roster(db, config):
+    bindings = config.get("bindings", {})
+    return {m[0]: bindings.get(m[0], m[0].rsplit("-", 1)[0])
+            for m in db.execute("SELECT name FROM members ORDER BY rowid")}
+
+
+def next_name(config, provider):
+    return f"{provider}-{config.get('serials', {}).get(provider, config.get(provider, 0)) + 1}"
+
+
+def handover_text(db, name):
+    rows = db.execute("""SELECT body FROM handovers JOIN notes ON notes.id=handovers.note
+                         WHERE recipient=? AND delivered=0 ORDER BY note""", (name,))
+    return "\n".join(row[0] for row in rows)[-6000:]
 
 
 def ensure_inbox(db):
@@ -111,7 +142,7 @@ def heartbeat(run, active):
             name = row["name"]
             until = now + LEASE if name in active else 0
             db.execute("UPDATE members SET until=? WHERE name=?", (until, name))
-            db.execute("""UPDATE tasks SET owner=NULL, expires=NULL, status='pending'
+            db.execute("""UPDATE tasks SET assigned=owner, owner=NULL, expires=NULL, status='pending'
                           WHERE owner=? AND status='running' AND (expires<=? OR ?=0)""",
                        (name, now, until))
             if until:
@@ -153,7 +184,9 @@ def action(run, name, args):
             last_note = member["seen_note"] if incremental else 0
             last_task = member["seen_task"] if incremental else 0
             notes = db.execute("SELECT * FROM notes WHERE id>? ORDER BY id", (last_note,))
+            config = json.loads(db.execute("SELECT config FROM room").fetchone()[0])
             snapshot = {
+                "providers": roster(db, config),
                 "memory": memory(db),
                 "mode": "delta" if incremental and last_note else "full",
                 "members": [dict(r) for r in db.execute(
@@ -170,24 +203,33 @@ def action(run, name, args):
                               seen_task=(SELECT coalesce(max(seq),0) FROM task_changes)
                               WHERE name=?""", (name,))
             return snapshot
-        if cmd == "invite":
-            if not re.fullmatch(r"codex|agy|claude|dsh|local_[a-z][a-z0-9_]{0,23}", args.provider):
+        if cmd in ("discover", "invite"):
+            config = json.loads(db.execute("SELECT config FROM room").fetchone()[0])
+            choices = config.get("discovered", [])
+            if cmd == "discover":
+                return {"available": choices, "team": roster(db, config),
+                        "allowed": config.get("auto", {}), "capacity": 6 - len(roster(db, config))}
+            if args.provider not in choices:
                 raise ValueError("Unknown agent type")
             if len(args.text) > 300:
                 raise ValueError("Invitation reason exceeds 300 characters")
             team = [r[0] for r in db.execute("SELECT name FROM members")]
             if len(team) >= 6:
                 raise ValueError("Room is full")
-            slot = 1 + sum(n.startswith(args.provider + "-") for n in team)
-            candidate = f"{args.provider}-{slot}"
-            body = f"[邀请] {candidate} · {args.text}"
-            return dict(note=post(db, name, body, "user"), proposed=candidate, added=False)
+            candidate = next_name(config, args.provider)
+            current = db.execute("SELECT note FROM invitations WHERE candidate=? AND status='pending'",
+                                 (candidate,)).fetchone()
+            if current:
+                return dict(note=current[0], proposed=candidate, added=False)
+            note = post(db, name, f"[邀请] {candidate} · {args.text}", "user")
+            db.execute("INSERT INTO invitations(note,candidate) VALUES(?,?)", (note, candidate))
+            return dict(note=note, proposed=candidate, added=False)
         if cmd == "wait":
             db.execute("UPDATE members SET waiting=1 WHERE name=?", (name,))
             return {"wait": "Finish this CLI turn to sleep. Unread notes will wake you."}
         if cmd == "wake":
             target = db.execute("SELECT state FROM members WHERE name=?", (args.target,)).fetchone()
-            if args.target == name or not target or target["state"] in ("failed", "limited"):
+            if args.target == name or not target or target["state"] in ("failed", "limited", "paused"):
                 raise ValueError("Choose another available member")
             return {"note": post(db, name, args.text, args.target), "wake": args.target}
         if cmd == "write":
@@ -197,7 +239,7 @@ def action(run, name, args):
             return dict(db.execute("SELECT * FROM tasks WHERE title=?", (args.text,)).fetchone())
         if cmd == "claim":
             changed = db.execute("""
-                UPDATE tasks SET owner=?, status='running', version=version+1, expires=?
+                UPDATE tasks SET assigned=NULL, owner=?, status='running', version=version+1, expires=?
                 WHERE id=? AND (status='pending' OR (status='running' AND expires<=?))
             """, (name, member["until"], args.id, now))
         else:
@@ -215,7 +257,7 @@ def action(run, name, args):
 def cli(folder=None):
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
-    for cmd in ("read", "write", "create", "claim", "done", "release", "wait", "wake", "invite"):
+    for cmd in ("read", "write", "create", "claim", "done", "release", "wait", "wake", "invite", "discover"):
         sub = commands.add_parser(cmd)
         if cmd in ("claim", "done", "release"):
             sub.add_argument("id", type=int)

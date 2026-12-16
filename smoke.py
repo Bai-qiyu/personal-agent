@@ -55,7 +55,9 @@ if os.environ.get("SIMULATE_LOGIN"):
 board = [os.environ["TEST_EXE"], "--board"] if os.environ.get("TEST_EXE") else [sys.executable, "board.py"]
 read = subprocess.check_output(board + ["read", "--ack"])
 notes = json.loads(read)['notes']
-if codex and any(n["body"] == "invite now" for n in notes):
+if codex and notes and notes[-1]["body"] == "invite now":
+    discovery = json.loads(subprocess.check_output(board + ["discover"]))
+    assert "dsh" in discovery["available"]
     result = json.loads(subprocess.check_output(board + ["invite", "dsh", "review"]))
     assert not result["added"]
 if os.environ.get("CHECK_TEAM"):
@@ -207,7 +209,7 @@ def integration(tmp, program, env, cmd):
         json.dumps(dict(id=i, jsonrpc="2.0", method=method, params=dict(name="list_sessions")))+"\n"
         for i, method in enumerate(["tools/list", "tools/call"])))
     listing, denied = map(json.loads, disabled.splitlines())
-    assert len(listing["result"]["tools"]) == 11 and denied["result"]["isError"]
+    assert len(listing["result"]["tools"]) == 12 and denied["result"]["isError"]
     with subprocess.Popen(cmd + ["--mcp", "--with-sessions"], env=env, encoding="utf-8",
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
         def rpc(method, **params):
@@ -223,7 +225,7 @@ def integration(tmp, program, env, cmd):
 
         assert rpc("initialize", protocolVersion="2025-06-18")["protocolVersion"] == "2025-06-18"
         print('{"jsonrpc":"2.0","method":"notifications/initialized"}', file=server.stdin)
-        assert len(rpc("tools/list")["tools"]) == 14
+        assert len(rpc("tools/list")["tools"]) == 15
         assert "old" in call("list_rooms")
         created=call("create_room",room="dsh-only",codex=0,agy=0,dsh=1)
         assert created["members"]==["dsh-1"]
@@ -239,6 +241,9 @@ def integration(tmp, program, env, cmd):
         page = call("read_messages", room="dsh-only")
         assert not page["messages"] and len(page["members"]) == 6
         assert not any(m["turns"] for m in page["members"])
+        call("manage_member",room="dsh-only",action="remove",member="codex-1",fail=True)
+        call("manage_member",room="dsh-only",action="remove",member="codex-1",target="codex-2")
+        assert call("read_messages",room="dsh-only")["next_members"]["codex"]=="codex-6"
         sample = call("room_quota", room="old")["report"]
         assert "83%" in sample and "62%" in sample, sample
         assert not call("room_memory", room="old")["memory"]

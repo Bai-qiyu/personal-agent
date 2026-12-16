@@ -4,6 +4,14 @@
 
 Run Codex, Antigravity CLI, Claude Code and DeepSeek Harness in a persistent local group chat. Members can claim tasks, share files, request reviews and wake each other. Each native member keeps its own native conversation. A local SQLite board coordinates work without a hosted service.
 
+## RC7 from source
+
+Run `python3 main.py --web` or `py main.py --web` on Windows. Normal pushes test source and zipapp only. Run the workflow manually for EXE builds. Back up existing rooms before upgrading. Do not reopen changed rooms with older versions.
+
+Creation scans ten known clients. Four native integrations support session resume. Gemini CLI, OpenCode and Copilot CLI have experimental text mode. Kimi, Aider and Pi require a configured adapter. Detection does not verify login, model access or permissions.
+
+Use the member menu or MCP `manage_member` to pause, resume, duplicate, replace or remove. Replacing preserves the ID and workspace with a fresh provider session. Removal requires a different active successor. Pending assignments and public context transfer in one transaction, without launching a model. The next turn receives the summary. Workers must claim pending tasks. Board `discover` lists candidates and `invite` proposes a teammate. Confirmation is the default. Under invitation settings you can allow selected providers up to a room size limit at the end of a work period.
+
 ## Quick start
 
 Install and sign in to at least one CLI on the same OS where Personal Agent runs. Windows and WSL have separate configurations. Use trusted workspaces only. Requests consume your existing model quota.
@@ -47,7 +55,7 @@ The headless process uses a temporary account overlay, workspace-write plus the 
 
 Open **CLI 版本与更新** in the browser, or use `/versions` and `/update` from the terminal menu. Installed Codex, AGY and Claude Code clients are compared by their working local version. A newer local preview may win. Daily background checks use official npm stable packages or the AGY manifest. Each download may be hundreds of MB. SHA-512 and version checks precede activation. Older copies remain under `~/.local/share/personal-agent/cli`. Global installations are not replaced. Missing providers are skipped. Set `PERSONAL_AGENT_AUTO_UPDATE=0` to disable automatic downloads. To pin an explicit *_BIN override even at a standard install location, set `PERSONAL_AGENT_PIN_BIN=1`. Only use trusted executable paths.
 
-## 1.0 RC6 room controls
+## 1.0 RC7 room controls
 
 On the home screen press 6 to check subscriptions. Options 7–9 open the displayed room directly. Use 2 or `/resume` to choose another room. Inside a room, press Enter on a blank line or submit `/` to open the menu before typing a number. Use `/usage` for a snapshot, `/model` for the picker and `/handoff` for guided transfer.
 

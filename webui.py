@@ -38,16 +38,22 @@ class Workspace:
         with board.database(path, False) as db:
             config = json.loads(db.execute("SELECT config FROM room").fetchone()[0])
             stats = {r[0]: json.loads(r[1]) for r in db.execute("SELECT name,stats FROM usage")}
+            team = board.roster(db, config)
             members = []
             for m in db.execute("SELECT name,state,turns FROM members ORDER BY rowid"):
                 name = m["name"]
                 s = stats.get(name, {})
-                members.append(dict(m, model=s.get("model") or "default", effort=s.get("effort") or "default",
+                members.append(dict(m, provider=team[name], model=s.get("model") or "default", effort=s.get("effort") or "default",
                                     undo=name in config.get("previous", {}), seconds=s.get("active_seconds",0),
                                     tokens=s.get("input_tokens",0)+s.get("output_tokens",0)))
             notes = [dict(r) for r in db.execute("SELECT * FROM notes WHERE id>? ORDER BY id LIMIT 200", (after,))]
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY id DESC")]
-            return dict(members=members, notes=notes, pins=board.memory(db), tasks=tasks,
+            invitations = {}
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invitations'").fetchone():
+                invitations = {r[0]: r[1] for r in db.execute("SELECT note,status FROM invitations")}
+            slots = {p: board.next_name(config, p) for p in set(config.get("serials", {})) | set(team.values())}
+            return dict(members=members, notes=notes, pins=board.memory(db), tasks=tasks, next_members=slots,
+                        invitations=invitations, auto=config.get("auto", {}),
                         busy=path.name in self.jobs or any(m["state"]=="running" for m in members))
 
     def call(self, data):
@@ -58,6 +64,8 @@ class Workspace:
             if op == "update":
                 releases.refresh(force=True)
             return {"clients": releases.info()}
+        if op == "login_status":
+            return self.app.providers.login_status(data["provider"])
         if op == "providers":
             return self.app.providers.available()
         if op == "catalog":
@@ -81,7 +89,7 @@ class Workspace:
                     raise ValueError("房间已存在")
                 counts = {p: data.get(p,0) for p in self.app.PROVIDERS}
                 for key, value in data.items():
-                    if self.app.providers.LOCAL.fullmatch(key) and value:
+                    if (key in self.app.providers.TEXT or self.app.providers.LOCAL.fullmatch(key)) and value:
                         self.app.providers.local_command(key)
                         counts[key] = value
                 if not all(type(n) is int and 0<=n<=6 for n in counts.values()) or not 1<=sum(counts.values())<=6:
@@ -116,7 +124,13 @@ class Workspace:
                     raise
             try:
                 if op == "add_member":
-                    return room.add_member(data["member"])
+                    return room.add_member(data["member"], invitation=data.get("invitation"))
+                if op == "manage":
+                    return room.manage(data["action"], data["member"], data.get("target"))
+                if op == "policy":
+                    return room.set_policy(data["allowed"], data["limit"])
+                if op == "decline":
+                    return room.decline(data["note"])
                 if op == "send":
                     target = data["target"]
                     if target not in (*room.team, "all") or len(text)>8000:

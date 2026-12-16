@@ -37,6 +37,7 @@ dialog label{display:block;margin-top:15px;font-size:13px;color:#54576b}dialog s
 #err{color:#b14648;overflow-wrap:anywhere}.danger{color:#c34350;background:#fef1f3}[hidden],.mobile,.narrow{display:none!important}
 @media(max-width:1070px){#layout{grid-template-columns:212px minmax(0,1fr)}#right{display:none}#right.open{display:block;position:fixed;inset:0 0 0 auto;width:min(320px,95vw);z-index:4;box-shadow:0 0 40px #34305024}.narrow{display:inline-flex!important}}
 @media(max-width:730px){#layout{grid-template-columns:1fr}aside{display:none}aside.open{display:flex;position:fixed;inset:0 auto 0 0;width:min(285px,95vw);z-index:5;box-shadow:0 0 40px #34305024}.mobile{display:inline-flex!important}header{height:60px;padding:0 10px;gap:4px!important}header h2{font-size:16px}nav{padding:0 16px;gap:18px}.desk{display:none}.welcome h1{font-size:21px}#composer{padding:0 12px 12px}.suggest{margin-top:14px}.box small{display:none}textarea{font-size:16px}}
+dialog{max-height:90dvh;overflow:auto}dialog .scan{display:flex;align-items:center;justify-content:space-between;margin:6px 0;border-bottom:1px solid var(--line);padding:4px}dialog .scan select{width:64px;margin:0}dialog .scan input{width:auto;margin:0}dialog .scan button{font-size:12px;color:var(--violet)}
 </style></head>
 <body><div id="layout">
 <aside id="side"><div class="brand row"><span class="mark" data-icon="logo"></span><span class="grow">Personal Agent</span><button class="mobile" data-icon="x" data-act="side" title="关闭"></button></div>
@@ -54,7 +55,7 @@ dialog label{display:block;margin-top:15px;font-size:13px;color:#54576b}dialog s
 <div id="composer"><div class="box"><textarea id="draft" placeholder="给团队发消息，或选择一位成员…" maxlength="8000"></textarea>
 <div class="row"><select id="target" aria-label="收件人"></select><div class="grow"></div><small>Enter 发送 · Shift + Enter 换行</small><button id="stop" class="danger" data-act="stop" hidden>停止</button><button class="primary" id="send" data-act="send" data-icon="send" title="发送"></button></div></div></div>
 </main>
-<div id="right"><section><div class="row"><h3 class="grow">团队成员 <small id="count"></small></h3><button class="narrow" data-act="right" data-icon="x" title="关闭"></button></div><div id="members"></div><button id="addMember" data-act="addMember" data-icon="plus" class="outline full" style="margin-top:12px" hidden>添加成员</button></section>
+<div id="right"><section><div class="row"><h3 class="grow">团队成员 <small id="count"></small></h3><button class="narrow" data-act="right" data-icon="x" title="关闭"></button></div><button class="outline full" hidden id="policy" data-act="policy"></button><div id="members"></div><button id="addMember" data-act="addMember" data-icon="plus" class="outline full" style="margin-top:12px" hidden>添加成员</button></section>
 <section><div class="row"><h3 class="grow">订阅额度</h3><button title="刷新额度" data-act="quota" data-icon="refresh"></button></div>
 <div id="limits">同一账号的成员共用额度。</div><button data-act="quota" class="outline full" style="margin-top:13px" id="refresh">查询剩余额度</button></section>
 <section><div class="row"><h3 class="grow">公共记忆</h3><button data-act="pin" title="添加公共记忆" data-icon="plus"></button></div><div id="preview"></div></section></div></div>
@@ -78,16 +79,16 @@ function toast(text){clearTimeout(toastTimer);$('toast').hidden=false;$('toast')
 function paint(id,html){if($(id)._html!==html){$(id).innerHTML=html;$(id)._html=html}}
 const avatar=n=>n.startsWith('local_')?'<div class="avatar auser">L</div>':'<div class="avatar '+(n.startsWith('dsh')?'adsh':n.startsWith('agy')?'acy':n.startsWith('claude')?'acl':n=='user'?'auser':'')+'">'+(n=='user'?'我':n.startsWith('dsh')?'D':n.startsWith('agy')?'A':n.startsWith('claude')?'Cl':'C')+'</div>'
 const option=(v,t=v)=>'<option value="'+esc(v)+'">'+esc(t)+'</option>'
-const options=()=>state.members.map(m=>option(m.name)).join('')
+const options=()=>state.members.filter(m=>m.state!='paused').map(m=>option(m.name)).join('')
 function showTab(t){tab=t;document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab==t));$('feed')._html=null;render()}
 function msg(n){
  let text=esc(n.body)
  if(n.author=='system'&&n.body.includes('不支持所选模型'))return '<div class="card danger">'+text+'<br>请点右侧成员的模型名称，重新选择或恢复上次配置。</div>';if(n.author=='system'||n.body.startsWith('[交接]'))return '<details><summary>'+esc(n.body.split('。')[0].slice(0,85))+'</summary>'+text+'</details>'
- const invite=/^\[邀请\] ([a-z0-9_]+-[1-6]) · /.exec(n.body)
+ const invite=/^\[邀请\] ([a-z0-9_]+-[0-9]+) · /.exec(n.body)
  if(invite&&n.author!='user'&&n.target=='user'){
-  const name=invite[1],joined=state.members.some(m=>m.name==name)
-  const button=joined?'<small>已加入</small>':state.members.length>=6?'<small>房间已满</small>':
-   '<br><button class="outline" data-act="addMember" data-val="'+esc(name)+'" '+(state.busy?'disabled':'')+'>'+(state.busy?'待空闲后确认':'查看邀请')+'</button>'
+  const name=invite[1],status=state.invitations[n.id]
+  const button=status!='pending'?'<small>'+({joined:'已加入',declined:'已拒绝'}[status]||'邀请已过期')+'</small>':
+   '<br><button class="outline" data-act="addMember" data-val="'+esc(name)+'" data-note="'+n.id+'" '+(state.busy||state.members.length>=6?'disabled':'')+'>查看邀请</button><button data-act="decline" data-val="'+n.id+'">拒绝</button>'
   return '<div class="card"><b>'+esc(n.author)+' 提议添加成员</b><br>'+text+button+'</div>'
  }
  const mine=n.author=='user'
@@ -99,23 +100,26 @@ function render(){
  const s=state,feed=$('feed')
  $('title').textContent=room||'工作台'
  $('status').textContent=s?(s.busy?'团队工作中':'团队空闲')+' · '+s.members.length+' 位成员':'本地运行'
- $('composer').hidden=!s||tab!='chat';$('stop').hidden=!s?.busy;$('pass').disabled=!s||s.busy||s.members.length<2
+ $('composer').hidden=!s||tab!='chat';$('stop').hidden=!s?.busy;$('pass').disabled=!s||s.busy||s.members.filter(m=>m.state!='paused').length<2
  $('addMember').hidden=!s||s.members.length>=6
  $('addMember').disabled=!!s?.busy
+ $('policy').hidden=!s
+ $('policy').disabled=!!s?.busy
+ $('policy').textContent=s?.auto.allowed?.length?'自主组队 · 上限 '+s.auto.limit+' 人':'邀请设置 · 逐次确认'
  $('count').textContent=s?.members.length||0
- paint('members',s?s.members.map(m=>'<div class="member"><div class="row">'+avatar(m.name)+'<div class="grow"><b>'+esc(m.name)+'</b><br><small><i class="dot '+(m.state=='running'?'':'quiet')+'"></i> '+({running:'工作中',failed:'上次调用失败',idle:'待命'}[m.state]||esc(m.state))+'</small></div><button data-act="direct" data-val="'+esc(m.name)+'" title="发消息">'+icon('chat')+'</button></div><button class="choice" '+(m.name.startsWith('local_')?'disabled':'')+' data-act="model" data-val="'+esc(m.name)+'"><span class="ell">'+(m.model=='default'?(m.name.startsWith('local_')?'本机配置':m.name.startsWith('dsh-')?'deepseek-flash':'CLI 默认模型'):esc(m.model))+' · '+(m.effort=='default'?'默认':esc(m.effort))+'</span>'+icon('down')+'</button><small>'+m.turns+' 次调用 · '+(m.tokens?m.tokens.toLocaleString()+' tokens':'用量未上报')+'</small></div>').join(''):'<p class="muted">新建房间后选择模型</p>')
+ paint('members',s?s.members.map(m=>'<div class="member"><div class="row">'+avatar(m.provider)+'<div class="grow"><b>'+esc(m.name)+'</b><br><small>'+esc(m.provider)+' · <i class="dot '+(m.state=='running'?'':'quiet')+'"></i> '+({paused:'已暂停',running:'工作中',failed:'上次调用失败',idle:'待命'}[m.state]||esc(m.state))+'</small></div><button title="管理成员" data-act="manage" data-val="'+esc(m.name)+'" '+(s.busy?'disabled':'')+'>•••</button><button '+(m.state=='paused'?'disabled':'')+' data-act="direct" data-val="'+esc(m.name)+'" title="发消息">'+icon('chat')+'</button></div><button class="choice" '+(!['codex','agy','dsh','claude'].includes(m.provider)?'disabled':'')+' data-act="model" data-val="'+esc(m.name)+'"><span class="ell">'+(m.model=='default'?(!['codex','agy','dsh','claude'].includes(m.provider)?'本机配置':m.provider=='dsh'?'deepseek-flash':'CLI 默认模型'):esc(m.model))+' · '+(m.effort=='default'?'默认':esc(m.effort))+'</span>'+icon('down')+'</button><small>'+m.turns+' 次调用 · '+(m.tokens?m.tokens.toLocaleString()+' tokens':'用量未上报')+'</small></div>').join(''):'<p class="muted">新建房间后选择模型</p>')
  paint('preview',s?.pins.length?s.pins.slice(-3).map(p=>'<p class="ell" style="margin-top:8px">'+esc(p.body)+'</p>').join(''):'<small>固定目标和约定，所有成员每轮都能读到。</small>')
  if(s){
   const selected=$('target').value
   paint('target',option('all','全体成员')+options())
-  if(selected&&[...$('target').options].some(o=>o.value==selected))$('target').value=selected
+  if(selected||$('draft').value)$('target').value=selected
  }
  let view=''
  if(!s||tab=='chat'&&!notes.length){
   view='<div class="welcome">'+art+'<h1>'+(s?'今天一起做点什么？':'创建你的第一个房间')+'</h1><p>'+(s?'告诉团队你的目标，成员可以分工、讨论和交叉检查。':'把本机的 Codex、AGY、Claude Code 和 DeepSeek Harness 加入同一个群聊。')+'</p><div class="suggest">'+(s?['头脑风暴','共同研究','交叉评审'].map((x,i)=>'<button class="outline" data-act="idea" data-val="'+i+'">'+icon(['star','file','check'][i])+x+'</button>').join(''):'<button class="primary" data-act="new">新建房间</button>')+'</div></div>'
  }else if(tab=='chat')view=notes.map(msg).join('')
  else if(tab=='memory')view='<div class="row"><h2 class="grow">公共记忆</h2><button class="primary" data-act="pin">添加记忆</button></div><p class="muted">每轮自动共享。删除后，之前的记录仍可能保留。</p>'+s.pins.map(p=>'<div class="card row"><span class="grow">'+esc(p.body)+'</span><button data-act="forget" data-val="'+p.id+'">移除</button></div>').join('')
- else view='<h2>团队任务</h2>'+ (s.tasks.map(t=>'<div class="card"><b>'+esc(t.title)+'</b><small>'+esc(t.owner||'待认领')+' · '+({pending:'待处理',running:'进行中',done:'已完成'}[t.status]||'')+'</small>'+esc(t.result)+'</div>').join('')||'<p class="muted">暂无任务。成员通过看板创建和认领任务后会显示在这里。</p>')
+ else view='<h2>团队任务</h2>'+ (s.tasks.map(t=>'<div class="card"><b>'+esc(t.title)+'</b><small>'+esc(t.owner||t.assigned||'待认领')+' · '+({pending:'待处理',running:'进行中',done:'已完成'}[t.status]||'')+'</small>'+esc(t.result)+'</div>').join('')||'<p class="muted">暂无任务。成员通过看板创建和认领任务后会显示在这里。</p>')
  const bottom=!feed._html||feed.scrollHeight-feed.scrollTop-feed.clientHeight<100
  paint('feed',view);if(tab=='chat'&&bottom)feed.scrollTop=feed.scrollHeight
 }
@@ -131,7 +135,7 @@ async function choose(n){
  generation++;room=n;notes=[];state=null;$('target')._html=null;$('draft').value=drafts.get(n)?.[0]||''
  $('side').classList.remove('open');$('right').classList.remove('open')
  showTab('chat');await poll()
- if(room==n)$('target').value=drafts.get(n)?.[1]||'all'
+ if(room==n)$('target').value=drafts.get(n)?.[1]??'all'
 }
 async function poll(){
  if(!room)return
@@ -156,7 +160,7 @@ async function model(member){
   await api('model',{member,model:$('model').value,effort:$('effort').value});toast('设置已保存，保留原生会话')
  })
  $('ok').disabled=true
- const r=await api('catalog',{provider:member.split('-')[0]})
+ const r=await api('catalog',{provider:m.provider})
  if(formID!=id||!$('modal').open)return
  const listed=Object.hasOwn(r.choices,m.model)
  $('fields').innerHTML='<p>'+esc(r.source)+'。最终权限以调用结果为准。</p>'+(!listed?'<p style="color:#bd592c">当前模型 '+esc(m.model)+' 未列出，请重新选择。</p>':'')+label('模型','<select id="model">'+Object.keys(r.choices).map(k=>option(k,(k=='default'?'CLI 默认':k)+(k==m.model?' · 当前':''))).join('')+'</select>')+label('推理强度','<select id="effort"></select>')+'<p>更改将在下一次调用时生效。</p>'+(m.undo?'<button data-act="undo" data-val="'+esc(member)+'">恢复上次设置</button>':'')
@@ -182,7 +186,8 @@ async function versions(){
  $('ok').onclick=()=>load('update')
  await load('versions')
 }
-async function memberForm(create,requested){
+async function memberForm(create,requested,invitation,saved){
+
  const original=room
  const id=form(create?'新建房间':'添加成员','<p>正在查找本机 Agent…</p>',create?'创建房间':'加入房间',async()=>{
   if(create){
@@ -190,7 +195,7 @@ async function memberForm(create,requested){
    for(const field of $('fields').querySelectorAll('[data-provider]'))counts[field.dataset.provider]=+field.value
    await api('create',{room:n,...counts});await choose(n)
   }else{
-   const result=await api('add_member',{room:original,member:$('candidate').value})
+   const result=await api('add_member',{room:original,member:$('candidate').value,invitation})
    toast(result.member+(result.added?' 已加入，尚未唤醒':' 已在房间中'))
   }
  })
@@ -200,38 +205,88 @@ async function memberForm(create,requested){
  const clients=data.providers
  let warning=data.warning
  if(create){
-  const defaults=clients.filter(p=>p.detected&&['codex','agy'].includes(p.provider))
-  if(!defaults.length)defaults.push(clients.find(p=>p.detected&&p.native))
+  const defaults=clients.filter(p=>p.usable&&['codex','agy'].includes(p.provider))
+  if(!defaults.length)defaults.push(clients.find(p=>p.usable))
   $('fields').innerHTML=label('房间名称','<input id="name" maxlength="80" placeholder="例如：产品研究">')+
-   '<p>选择 1–6 位成员。检测到程序后仍需在对应客户端登录。</p>'+
-   clients.map(p=>label(esc(p.label)+(p.detected?'':' · 未检测到'),
-   '<select data-provider="'+esc(p.provider)+'" '+(p.detected?'':'disabled')+'>'+
-   [0,1,2,3,4,5,6].map(x=>'<option '+(x==Number(defaults.includes(p))?'selected':'')+'>'+x+'</option>').join('')+'</select>')).join('')
+   '<div class="row"><small class="grow">可选择 '+clients.filter(p=>p.usable).length+' 种 · 共 1–6 人</small><button id="rescan">重新扫描</button></div>'+
+   clients.sort((a,b)=>Number(b.usable)-Number(a.usable)).map(p=>{
+    const count=saved?.[p.provider]??Number(defaults.includes(p))
+    return '<div class="scan"><div class="grow">'+esc(p.label)+'<br><small>'+(!p.detected?'未检测到':!p.usable?'已发现 · 需配置适配器':p.native?'已发现':'文本模式 · 实验')+'</small></div>'+
+    (p.native&&p.usable?'<button data-act="login" data-val="'+esc(p.provider)+'">检查登录</button>':'')+
+    '<select aria-label="'+esc(p.label)+'" data-provider="'+esc(p.provider)+'" '+(p.usable?'':'disabled')+'>'+
+    [0,1,2,3,4,5,6].map(x=>'<option '+(x==(p.usable?count:0)?'selected':'')+'>'+x+'</option>').join('')+'</select></div>'
+   }).join('')+'<small>检测结果不代表账号可用。发消息会使用对应账号额度。</small>'
+  $('name').value=saved?.name||''
+  $('rescan').onclick=()=>memberForm(true,null,null,{name:$('name').value,...Object.fromEntries([...document.querySelectorAll('[data-provider]')].map(f=>[f.dataset.provider,+f.value]))})
   $('name').focus()
-  $('ok').disabled=!clients.some(p=>p.detected)
+  $('ok').disabled=!clients.some(p=>p.usable)
  }else{
   const choices=clients.map(p=>{
-   const next=state.members.filter(m=>m.name.startsWith(p.provider+'-')).length+1
-   return {...p,name:p.provider+'-'+next}
+   return {...p,name:state.next_members[p.provider]||p.provider+'-1'}
   }).filter(p=>!requested||p.name==requested)
-  const available=choices.filter(p=>p.detected)
+  const available=choices.filter(p=>p.usable)
   $('fields').innerHTML=label('选择成员','<select id="candidate">'+available.map(p=>option(p.name,p.label+' · '+p.name)).join('')+'</select>')+
    '<p>加入后可读取房间记录和文件。添加不会发消息，之后群发会使用对应账号额度。</p>'+
    '<p id="absent"></p>'
   const missing=choices.filter(p=>!p.detected).map(p=>p.label)
-  if(missing.length)$('absent').textContent='未检测到 '+missing.join('、')
+  if(missing.length)$('absent').textContent='本机未检测到 '+missing.join('、')
   if(!choices.length)warning='邀请已过期，请刷新房间成员列表。'
   $('ok').disabled=!available.length
  }
- if(!clients.some(p=>p.detected))warning=warning||'请先安装并登录支持的客户端。'
+ if(!clients.some(p=>p.usable))warning=warning||'请先安装并登录支持的客户端。'
  $('err').textContent=warning
 }
-async function act(a,v){
+async function settings(member){
+ const original=room,s=state,m=s.members.find(x=>x.name==member)
+ const id=form(m?'管理 '+member:'邀请设置','正在检测…','保存',async()=>{
+  if(!m){
+   const allowed=[...document.querySelectorAll('[data-auto]:checked')].map(x=>x.value)
+   await api('policy',{room:original,allowed,limit:+$('limit').value})
+  }else{
+   const action=$('operation').value,target=$('successor')?.value
+   if(['remove','replace'].includes(action)&&!target)throw Error('请选择交接人或替换类型')
+   await api('manage',{room:original,action,member,target})
+   toast('已更新成员')
+  }
+ })
+ $('ok').disabled=true
+ const clients=(await api('providers')).providers.filter(p=>p.usable)
+ if(id!=formID||!$('modal').open)return
+ if(!m){
+  $('fields').innerHTML='<p>默认逐次确认。勾选后允许成员自主邀请这些类型，在本轮结束时加入。新成员可读取房间记录，之后群发会消耗额度。</p>'+
+   clients.map(p=>'<label class="scan">'+esc(p.label)+'<input type="checkbox" data-auto value="'+esc(p.provider)+'" '+(s.auto.allowed?.includes(p.provider)?'checked':'')+'></label>').join('')+
+   label('自主组队总人数上限','<select id="limit">'+[1,2,3,4,5,6].map(x=>option(x)).join('')+'</select>')
+  $('limit').value=s.auto.limit||3
+  $('ok').disabled=false
+  return
+ }
+ const actions=m.state=='paused'?option('resume','恢复成员'):option('pause','暂停成员')
+ $('fields').innerHTML=label('操作','<select id="operation">'+actions+option('duplicate','复制成员')+option('replace','替换 Agent')+option('remove','移除并交接')+'</select>')+'<div id="detail"></div>'
+ $('operation').onchange=()=>{
+  const a=$('operation').value
+  const options=a=='remove'?s.members.filter(x=>x.name!=member&&x.state!='paused').map(x=>option(x.name)):clients.filter(x=>x.provider!=m.provider).map(x=>option(x.provider,x.label))
+  const needs=['remove','replace'].includes(a)
+  $('detail').innerHTML=(needs?label(a=='remove'?'交接给':'替换为','<select id="successor">'+option('','请选择')+options.join('')+'</select>'):'')+
+   '<p>'+({remove:'移交待办和公开摘要，保留历史及文件。接手人下次工作时读取。',replace:'保留编号、任务和目录，清除旧模型设置，使用新会话。',duplicate:'复制模型设置，新成员可读取公开资料，独立开始会话。',pause:'暂停后跳过群发和点名，至少保留一位可用成员。',resume:'恢复接收新消息，不重放暂停期间的任务。'}[a])+'</p>'
+  $('ok').disabled=needs&&!options.length
+  $('err').textContent=$('ok').disabled?'没有可选对象，请先添加或恢复其他成员。':''
+  $('ok').textContent=a=='remove'?'确认交接并移除':'确认'
+ }
+ $('operation').onchange()
+}
+async function act(a,v,b){
+ if(a=='manage'||a=='policy')return settings(v)
+ if(a=='decline'){await api('decline',{note:+v});return poll()}
+ if(a=='login'){
+  b.disabled=true;b.textContent='检查中…'
+  const r=await api('login_status',{provider:v})
+  b.textContent=r.login;b.title=r.version;b.disabled=false;return
+ }
  if(a=='versions')return versions()
  if(a=='side'||a=='right')return $(a).classList.toggle('open')
  if(a=='room'){await choose(v);await list();return}
  if(a=='close')return $('modal').close()
- if(a=='new'||a=='addMember')return memberForm(a=='new',v)
+ if(a=='new'||a=='addMember')return memberForm(a=='new',v,b.dataset.note?+b.dataset.note:undefined)
  if(a=='quota'){
   if(loading)return;loading=true;$('refresh').disabled=true;$('limits').textContent='正在读取本机订阅…'
   try{const r=await api('quota');$('limits').innerHTML=r.report.split('\n').map(l=>{
@@ -251,7 +306,7 @@ async function act(a,v){
  if(a=='undo'){await api('undo',{member:v});$('modal').close();toast('已恢复上次设置')}
  if(a=='send'){
   const text=$('draft').value,target=$('target').value,original=room
-  if(busy||!text.trim())return
+  if(!target)return toast('请重新选择收件人');if(busy||!text.trim())return
   busy=true;$('send').disabled=true
   try{await api('send',{text,target});if(original==room&&$('draft').value==text)$('draft').value='';$('feed')._html=null}
   finally{busy=false;$('send').disabled=false}
@@ -265,14 +320,14 @@ async function act(a,v){
  if(a=='forget'&&confirm('从公共记忆移除这条内容？'))await api('forget',{id:+v})
  if(a=='transfer'){
   form('交接任务',label('交出工作的成员','<select id="from">'+options()+'</select>')+label('接手人','<select id="to"></select>')+label('下一步任务','<textarea id="txt" rows="4" maxlength="1000"></textarea>')+'<p>将附上公开对话及任务摘录，并立即调用接手人的 CLI。</p>','交接并唤醒',()=>api('transfer',{source:$('from').value,target:$('to').value,text:$('txt').value}))
-  $('from').onchange=()=>{$('to').innerHTML=state.members.filter(m=>m.name!=$('from').value).map(m=>option(m.name)).join('')};$('from').onchange();return
+  $('from').onchange=()=>{$('to').innerHTML=state.members.filter(m=>m.state!='paused'&&m.name!=$('from').value).map(m=>option(m.name)).join('')};$('from').onchange();return
  }
  await poll()
 }
 document.onclick=e=>{
  const b=e.target.closest('button');if(!b)return
  if(b.dataset.tab)showTab(b.dataset.tab)
- if(b.dataset.act)act(b.dataset.act,b.dataset.val).catch(e=>{if($('modal').open)$('err').textContent=e.message;else toast(e.message)})
+ if(b.dataset.act)act(b.dataset.act,b.dataset.val,b).catch(e=>{if($('modal').open)$('err').textContent=e.message;else toast(e.message)})
 }
 $('draft').onkeydown=e=>{if(e.key=='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('send').click()}}
 let ticks=0

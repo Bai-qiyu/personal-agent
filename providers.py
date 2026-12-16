@@ -4,11 +4,18 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
+import shutil
+import runtime
 
 import adapters
 import releases
 
 LABELS = {"codex": "Codex", "agy": "AGY", "claude": "Claude Code", "dsh": "DeepSeek Harness"}
+EXTRA = {"gemini": "Gemini CLI", "opencode": "OpenCode", "copilot": "GitHub Copilot CLI",
+         "kimi": "Kimi CLI", "aider": "Aider", "pi": "Pi"}
+# Only use non-interactive clients that accept plain text without relaxing tool permissions.
+TEXT = {"gemini": ["--output-format", "text"], "opencode": ["run"], "copilot": ["--silent"]}
 LOCAL = re.compile(r"local_[a-z][a-z0-9_]{0,23}")
 CONFIG = Path.home() / ".config/personal-agent/agents.json"
 
@@ -39,7 +46,42 @@ def executable(path):
         return False
 
 
+def find_extra(provider):
+    override = os.environ.get(provider.upper() + "_BIN")
+    if override:
+        path = Path(override)
+        return path if path.is_absolute() and executable(path) else None
+    paths = [Path(p) for p in os.get_exec_path() if os.path.isabs(p) and Path(p) != Path.cwd()]
+    paths.extend([Path.home()/".local/bin", Path.home()/f".{provider}/bin"])
+    if runtime.WINDOWS:
+        paths.append(Path.home()/"AppData/Roaming/npm")
+    for folder in paths:
+        if not runtime.WINDOWS and re.match(r"^/mnt/[a-z]/", str(folder)):
+            continue
+        for suffix in ((".exe", ".cmd") if runtime.WINDOWS else ("",)):
+            path = folder/(provider + suffix)
+            if executable(path):
+                return path
+
+
+def available_command(provider, path):
+    if path.suffix.lower() not in (".cmd", ".bat"):
+        return adapters.launch(str(path))
+    # Avoid passing room input to cmd.exe through npm shims.
+    if provider == "gemini":
+        js = path.parent / "node_modules/@google/gemini-cli/dist/index.js"
+        node = shutil.which("node.exe")
+        if node and js.is_file():
+            return [node, str(js)]
+    raise RuntimeError("请指定原生可执行程序或配置本地适配器")
+
+
 def local_command(provider):
+    if provider in TEXT:
+        path = find_extra(provider)
+        if not path:
+            raise RuntimeError(f"未检测到 {provider}")
+        return available_command(provider, path) + TEXT[provider]
     argv = profiles().get(provider)
     if not argv or not executable(argv[0]):
         raise RuntimeError(f"{provider} 未配置或程序不可执行，请检查 agents.json")
@@ -52,6 +94,16 @@ def available():
     for name in releases.PROVIDERS:
         found = any(executable(path) or (path.suffix.lower() == ".py" and path.is_file()) for path, _ in adapters.candidates(name))
         result.append(dict(provider=name, label=LABELS[name], detected=found, native=True))
+    for name, label in EXTRA.items():
+        path = find_extra(name)
+        ready = False
+        if path and name in TEXT:
+            try:
+                available_command(name, path)
+                ready = True
+            except RuntimeError:
+                pass
+        result.append(dict(provider=name, label=label, detected=bool(path), native=False, usable=ready))
     warning = ""
     try:
         for name, argv in profiles().items():
@@ -59,4 +111,38 @@ def available():
             result.append(dict(provider=name, label=name, detected=found, native=False))
     except RuntimeError as exc:
         warning = str(exc)
+    for item in result:
+        item.setdefault("usable", item["detected"])
     return dict(providers=result, warning=warning)
+
+
+def discovered():
+    return [p["provider"] for p in available()["providers"] if p["usable"]]
+
+
+def login_status(provider):
+    """Only run explicit checks for native clients. Never return raw account output."""
+    if provider not in LABELS:
+        raise ValueError("此客户端请在原程序检查登录")
+    try:
+        binary = adapters.selected(provider)
+        result = {"version": binary["version"], "login": "需在原应用确认"}
+        checks = {"codex": ["login", "status"], "agy": ["login", "--status"],
+                  "claude": ["auth", "status"]}
+        if provider in checks:
+            probe = subprocess.run(adapters.launch(binary["path"]) + checks[provider],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=12, **runtime.detached())
+            result["login"] = "已登录" if probe.returncode == 0 else "登录未确认"
+        return result
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return {"version": "", "login": "无法验证"}
+
+
+def validate(provider):
+    if provider in releases.PROVIDERS:
+        adapters.executable(provider)
+    elif provider in TEXT or LOCAL.fullmatch(provider):
+        local_command(provider)
+    else:
+        raise ValueError("未知成员类型或仍需配置适配器")

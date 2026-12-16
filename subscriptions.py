@@ -132,7 +132,7 @@ def quota(provider):
             if provider=="dsh":
                 return "未知 · 请在 DeepSeek Harness 查看账户用量"
             if provider != "claude":
-                return "未知 · 自定义成员请在原客户端查看"
+                return "未知 · 请在原客户端查看"
             return "未知 · Claude Code 暂无已验证的只读额度源"
         return "\n".join(rows) or "未知 · 未返回可识别的额度窗口"
     except PermissionError:
