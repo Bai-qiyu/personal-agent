@@ -17,9 +17,24 @@ import transcripts
 STRING = {"type": "string", "minLength": 1}
 NUMBER = {"type": "integer", "minimum": 0}
 TOOLS = {
+    "room_memory": ("List shared pins. Supply text to pin or remove to delete a pin by ID with user consent.",
+                    dict(room=STRING, text=STRING, remove=NUMBER), ["room"]),
+    "room_quota": ("Query current local CLI quota windows without starting model work.",
+                   dict(room=STRING), ["room"]),
+    "set_member_model": ("Change an idle member model while preserving its session. Use default to clear.",
+                         dict(room=STRING, member=STRING, model=STRING, effort=STRING),
+                         ["room", "member", "model"]),
+    "handoff": ("Transfer public context and start billable work for target in an idle room.",
+                dict(room=STRING, source=STRING, target=STRING, text=STRING),
+                ["room", "source", "target", "text"]),
+    "list_providers": ("List detected local Agent types without starting them. Login is not verified.", {}, []),
+    "add_member": ("With user permission, add one member to an idle room. It can read shared history "
+                   "and files. No wakeup. Check read_messages and list_providers first. Use the next "
+                   "exact name, e.g. dsh-1 or codex-2. Repeating the same name is safe.",
+                   dict(room=STRING, member=STRING), ["room", "member"]),
     "list_rooms": ("List local rooms.", {}, []),
-    "create_room": ("Create a room. Specify codex, agy, claude counts. Defaults 1,1,0. Total 1-6.",
-                    dict(room=STRING, codex=NUMBER, agy=NUMBER, claude=NUMBER), ["room"]),
+    "create_room": ("Create a room. Specify codex, agy, claude, dsh counts. Defaults 1,1,0,0. Total 1-6.",
+                    dict(room=STRING, codex=NUMBER, agy=NUMBER, claude=NUMBER, dsh=NUMBER), ["room"]),
     "import_history": ("Save explicitly selected text as reference only. No model call or file access by path.",
                        dict(room=STRING, text=STRING), ["room", "text"]),
     "send_message": ("Send a user message and start billable CLI work. Target defaults to all. "
@@ -46,14 +61,17 @@ def unlocked(path):
         return acquired
 
 
-def send(path, target, body):
+def send(path, target, body, source=None):
     key = uuid.uuid4().hex
     with board.database(path) as db:
         if target != "all" and not db.execute("SELECT 1 FROM members WHERE name=?", (target,)).fetchone():
             raise ValueError("成员不存在")
         board.ensure_inbox(db)
         db.execute("DELETE FROM inbox WHERE expires<=?", (time.time(),))
-        db.execute("INSERT INTO inbox VALUES (?,?,?,?,NULL)", (key, target, body, time.time()+20))
+        db.execute("INSERT INTO inbox(id,target,body,expires) VALUES (?,?,?,?)",
+                   (key, target, body, time.time()+20))
+        if source:
+            db.execute("INSERT INTO transfers VALUES (?,?)", (key, source))
     # A terminal may already own the room or be exiting. The directory lock
     # lets at most one scheduler drain the inbox, even with concurrent clients.
     deadline = time.monotonic() + 12
@@ -64,6 +82,8 @@ def send(path, target, body):
             row = db.execute("SELECT note_id FROM inbox WHERE id=?", (key,)).fetchone()
             if expired or (row and row[0]):
                 db.execute("DELETE FROM inbox WHERE id=?", (key,))
+                if row and row[0] == -1:
+                    raise ValueError("请等待房间空闲后再交接")
                 if row and row[0]:
                     return dict(note_id=row[0])
                 raise ValueError("调度器未接收消息，请检查房间及版本")
@@ -91,6 +111,8 @@ def call(app, name, args):
             raise ValueError(field)
     if name in ("list_sessions", "search_sessions"):
         return transcripts.sessions(**args)
+    if name == "list_providers":
+        return app.providers.available()
     root = app.HOME / "rooms"
     if root.is_symlink():
         raise ValueError("房间根目录异常")
@@ -111,6 +133,37 @@ def call(app, name, args):
             return dict(room=room, members=list(values[2]))
     if not (path/"board.db").is_file():
         raise ValueError("房间不存在")
+    if name == "room_memory":
+        if "text" in args and "remove" in args:
+            raise ValueError("一次只能执行一项记忆操作")
+        with board.database(path) as db:
+            pins = board.edit_memory(db, args.get("text"), args.get("remove"))
+        if ("text" in args or "remove" in args) and unlocked(path):
+            try:
+                with app.open_room(argparse.Namespace(room=room)) as values:
+                    app.Room(*values)
+            except SystemExit:
+                pass
+        return {"memory": pins}
+    if name == "room_quota":
+        with board.database(path, False) as db:
+            team = {r[0]: r[0].rsplit("-", 1)[0] for r in db.execute("SELECT name FROM members")}
+        return {"report": app.subscriptions.report(team)}
+    if name == "add_member":
+        with app.open_room(argparse.Namespace(room=room)) as values:
+            return app.Room(*values, interactive=True).add_member(args["member"])
+    if name == "set_member_model":
+        with app.open_room(argparse.Namespace(room=room)) as values:
+            current = app.Room(*values)
+            current.set_model(args["member"], args["model"], args.get("effort", "default"))
+            return current.stats[args["member"]]
+    if name == "handoff":
+        source, target = args["source"], args["target"]
+        with board.database(path, False) as db:
+            team = {r[0] for r in db.execute("SELECT name FROM members")}
+            if source not in team or target not in team or source == target or len(args["text"]) > 1000:
+                raise ValueError("请指定不同成员及 1–1000 字任务")
+        return send(path, target, args["text"], source)
     if name == "send_message":
         return send(path, args.get("target", "all"), args["text"])
     if name in ("import_history", "import_session"):

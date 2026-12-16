@@ -13,6 +13,33 @@ import json, os, subprocess, sys, time
 if '--version' in sys.argv:
     print('mock')
     sys.exit()
+if "headless" in sys.argv:
+    msg=sys.stdin.buffer.read().decode("utf-8")
+    assert "共享" in msg
+    assert "--permission-mode" in sys.argv and "workspace-write" in sys.argv
+    with open(sys.argv[sys.argv.index("--patch")+1],encoding="utf-8") as f:
+        cfg=json.load(f)[-1]["config"]
+    assert cfg==dict(provider="deepseek-account",model="deepseek-v4-pro",reasoningEffort="low")
+    resume="--session-id" in sys.argv
+    if resume:
+        assert sys.argv[sys.argv.index("--session-id")+1]=="session-dsh"
+    print(json.dumps(dict(type="session",sessionId="session-dsh")))
+    print(json.dumps(dict(type="thinking",text="excluded-test-event")))
+    print(json.dumps(dict(type="final",sessionId="session-dsh",reason=dict(kind="completed"),
+                          text="dsh resumed" if resume else "dsh first")))
+    sys.exit()
+if 'app-server' in sys.argv:
+    assert json.loads(input())['method'] == 'initialize'
+    print(json.dumps(dict(id=1, result={})), flush=True)
+    input()
+    if json.loads(input())['method'] == 'model/list':
+        print(json.dumps(dict(id=2,result=dict(data=[dict(id="demo")]))),flush=True)
+        sys.exit()
+    print(json.dumps(dict(id=2,result=dict(rateLimits=dict(primary=dict(usedPercent=17,windowDurationMins=300))))),flush=True)
+    sys.exit()
+if '/usage' in sys.argv:
+    print('Gemini\tWeekly\t62%\t2027-01-01T00:00:00Z')
+    sys.exit()
 if 'mcp' in sys.argv:
     assert sys.argv[1:5] == ['mcp', 'add', 'personal-agent', '--']
     assert sys.argv[-2:] == ['--mcp', '--with-sessions']
@@ -28,6 +55,15 @@ if os.environ.get("SIMULATE_LOGIN"):
 board = [os.environ["TEST_EXE"], "--board"] if os.environ.get("TEST_EXE") else [sys.executable, "board.py"]
 read = subprocess.check_output(board + ["read", "--ack"])
 notes = json.loads(read)['notes']
+if codex and any(n["body"] == "invite now" for n in notes):
+    result = json.loads(subprocess.check_output(board + ["invite", "dsh", "review"]))
+    assert not result["added"]
+if os.environ.get("CHECK_TEAM"):
+    assert "公开决策" in " ".join(sys.argv)
+    if codex:
+        assert sys.argv[sys.argv.index("--model")+1] == {"codex-1":"demo-a","codex-2":"demo-b"}[os.path.basename(os.getcwd())]
+    elif "--conversation" in sys.argv:
+        assert "接力验证" in " ".join(sys.argv) and "mock answer" in " ".join(sys.argv)
 first = any(n['body'] == 'hello' for n in notes)
 if claude:
     assert first or ('--resume' in sys.argv and 'stub-claude' in sys.argv)
@@ -45,9 +81,9 @@ else:
 
 def check(tmp, program):
     fake = tmp / "fake.py"
-    fake.write_text(FAKE)
+    fake.write_text(FAKE, encoding="utf-8")
     fake.chmod(0o700)
-    env = dict(os.environ, LOCALAPPDATA=str(tmp), CODEX_BIN=str(fake), AGY_BIN=str(fake), PERSONAL_AGENT_HOME=str(tmp),
+    env = dict(os.environ, DSH_BIN=str(tmp/"absent.exe"), PERSONAL_AGENT_AUTO_UPDATE="0", LOCALAPPDATA=str(tmp), CODEX_BIN=str(fake), AGY_BIN=str(fake), PERSONAL_AGENT_HOME=str(tmp),
                PYTHONUTF8="1", USERPROFILE=str(tmp), HOME=str(tmp))
     cmd = [sys.executable, str(program)]
     if program.suffix.lower() == ".exe":
@@ -79,10 +115,30 @@ def check(tmp, program):
         assert dict(db.execute("SELECT name,turns FROM members")) == {"codex-1": 2, "agy-1": 1}
         assert db.execute("SELECT count(*) FROM notes WHERE target='user'").fetchone()[0] == 3
     assert "mock answer" in (room / "board.md").read_text(encoding="utf-8")
+    for msg in ("/model codex-1 demo-a low\n/model codex-2 demo-b high\n/remember 公开决策\nhello",
+                "/handoff codex-1 agy-1 接力验证"):
+        # The initial message addresses Codex members and AGY. Check the excerpt only on transfer.
+        run_env = dict(env, CHECK_TEAM="1")
+        result = subprocess.run(cmd+["--room","pool","--codex","2"], input=msg+"\n",
+                                encoding="utf-8", capture_output=True, env=run_env, timeout=60)
+        assert result.returncode == 0, result
+    with closing(sqlite3.connect(tmp/"rooms/pool/board.db")) as db:
+        assert dict(db.execute("SELECT name,turns FROM members")) == {"codex-1":1,"codex-2":1,"agy-1":2}
+        assert db.execute("SELECT count(*) FROM pins").fetchone()[0] == 1
     menu_env = dict(env, CLAUDE_BIN=str(fake), AGY_BIN=str(tmp/"absent.exe"))
     menu = subprocess.run(cmd+["--menu"], input="1\n协作\n1\n1\n\n3\n\n0\n1\n独立\n1\n0\n/exit\n0\n",
                           encoding="utf-8", capture_output=True, env=menu_env, timeout=45, check=True)
     assert "claude-1" in menu.stdout and "独立" in menu.stdout, menu
+    # Give the single-member room a unique mtime even on coarse file systems.
+    latest = max(f.stat().st_mtime for f in (tmp/"rooms").glob("*/board.db")) + 2
+    os.utime(tmp/"rooms/独立/board.db", (latest, latest))
+    shortcuts = subprocess.run(cmd+["--menu"],
+        input="/usage\n8\n共享约定\n/exit\n7\n1\n2\n4\n/exit\n9\n/exit\n\n/\n/memory\n/exit\n0\n",
+        encoding="utf-8", capture_output=True, env=env, timeout=65, check=True)
+    for expected in ("83%", "62%", "共享约定", "demo", "跨成员交接至少需两位成员", "/handoff 交接"):
+        assert expected in shortcuts.stdout, shortcuts
+    with closing(sqlite3.connect(tmp/"rooms/独立/board.db")) as db:
+        assert not db.execute("SELECT sum(turns) FROM members").fetchone()[0]
     for message in ("hello", "@claude-1 continue"):
         subprocess.run(cmd+["--room", "协作"], input=message+"\n", encoding="utf-8",
                        env=menu_env, timeout=45, check=True)
@@ -151,7 +207,7 @@ def integration(tmp, program, env, cmd):
         json.dumps(dict(id=i, jsonrpc="2.0", method=method, params=dict(name="list_sessions")))+"\n"
         for i, method in enumerate(["tools/list", "tools/call"])))
     listing, denied = map(json.loads, disabled.splitlines())
-    assert len(listing["result"]["tools"]) == 5 and denied["result"]["isError"]
+    assert len(listing["result"]["tools"]) == 11 and denied["result"]["isError"]
     with subprocess.Popen(cmd + ["--mcp", "--with-sessions"], env=env, encoding="utf-8",
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
         def rpc(method, **params):
@@ -167,8 +223,31 @@ def integration(tmp, program, env, cmd):
 
         assert rpc("initialize", protocolVersion="2025-06-18")["protocolVersion"] == "2025-06-18"
         print('{"jsonrpc":"2.0","method":"notifications/initialized"}', file=server.stdin)
-        assert len(rpc("tools/list")["tools"]) == 8
+        assert len(rpc("tools/list")["tools"]) == 14
         assert "old" in call("list_rooms")
+        created=call("create_room",room="dsh-only",codex=0,agy=0,dsh=1)
+        assert created["members"]==["dsh-1"]
+        detected = {p["provider"] for p in call("list_providers")["providers"] if p["detected"]}
+        assert {"codex", "agy"} <= detected
+        for invalid in ("codex-2", "unknown-1", "../codex-1", "local_missing-1"):
+            call("add_member", room="dsh-only", member=invalid, fail=True)
+        for slot in range(1, 6):
+            args = dict(room="dsh-only", member="codex-"+str(slot))
+            assert call("add_member", **args)["added"]
+            assert not call("add_member", **args)["added"]
+        call("add_member", room="dsh-only", member="agy-1", fail=True)
+        page = call("read_messages", room="dsh-only")
+        assert not page["messages"] and len(page["members"]) == 6
+        assert not any(m["turns"] for m in page["members"])
+        sample = call("room_quota", room="old")["report"]
+        assert "83%" in sample and "62%" in sample, sample
+        assert not call("room_memory", room="old")["memory"]
+        assert call("room_memory", room="old", text="pin")["memory"][0]["body"] == "pin"
+        call("room_memory", room="old", text="bad", remove=1, fail=True)
+        assert not call("room_memory", room="old", remove=1)["memory"]
+        call("set_member_model",room="old",member="codex-1",model="--invalid",fail=True)
+        call("handoff",room="old",source="agy-1",target="agy-1",text="bad",fail=True)
+        assert call("set_member_model",room="pool",member="codex-2",model="new")["model"] == "new"
         old = call("read_messages", room="old")
         assert len(old["messages"]) == 1 and not any(m["turns"] for m in old["members"])
         assert len(call("list_sessions")["sessions"]) == 4
@@ -211,7 +290,18 @@ def integration(tmp, program, env, cmd):
             busy = subprocess.run(cmd + ["--room", "old"], env=env, input="", encoding="utf-8",
                                   capture_output=True, timeout=30)
             assert busy.returncode and "房间已在" in busy.stderr, busy
+            call("add_member", room="old", member="agy-2", fail=True)
             exercise("old")
+            time.sleep(.5)
+            nid = call("handoff",room="old",source="codex-1",target="agy-1",text="review")["note_id"]
+            for _ in range(400):
+                page = call("read_messages",room="old",after=nid)
+                if page["messages"]:
+                    assert page["messages"][0]["body"] == "ok", page
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError("missing handoff reply")
             terminal.communicate("/exit\n", timeout=5)
         exercise("demo")
         server.stdin.close()

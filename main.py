@@ -19,12 +19,18 @@ import board
 import transcripts
 import runtime
 
-VERSION = "0.3.0a1"
+import subscriptions
+import re
+
+import releases
+import providers
+
+VERSION = "1.0.0rc6"
 ROOT = Path(__file__).resolve().parent
 PACKAGED = runtime.FROZEN or isinstance(__loader__, zipimport.zipimporter)
 DEFAULT_HOME = Path.home() / ".local/share/personal-agent" if PACKAGED else ROOT
 HOME = Path(os.environ.get("PERSONAL_AGENT_HOME") or DEFAULT_HOME).expanduser().resolve()
-PROVIDERS = ("codex", "agy", "claude")
+PROVIDERS = releases.PROVIDERS
 
 
 def stats_table(stats):
@@ -54,12 +60,16 @@ def render_board(run, states, stats):
         return escape(str(text or "—")).replace("|", "&#124;").replace("\n", " ")
 
     with board.database(run, False) as db:
+        pins = board.memory(db)
         tasks = db.execute("SELECT * FROM tasks ORDER BY id").fetchall()
         notes = db.execute("SELECT * FROM notes ORDER BY id").fetchall()
     lines = ["# 团队看板", "", escape(run.name), "", "## 成员", ""]
     for name, state in states.items():
-        lines.append(f"- [{name}](logs/{name}.jsonl) · {cell(state)}")
+        label = name if name.startswith("local_") else f"[{name}](logs/{name}.jsonl)"
+        lines.append(f"- {label} · {cell(state)}")
     lines.extend(stats_table(stats))
+    lines.extend(["", "## 公共记忆", ""])
+    lines.extend(f"- #{r['id']} {cell(r['body'])}" for r in pins)
     lines.extend(["", "## 工作文件（含草稿）", ""])
     for path in sorted((run / "workspace").rglob("*")):
         if path.is_file() and path.name != "board.py" and not path.is_symlink():
@@ -95,6 +105,21 @@ def refresh(run, states, stats, active):
         print(f"Board export failed: {exc}", file=sys.stderr)
 
 
+def prepare_workspace(room, name):
+    folder = room / "workspace" / name
+    if folder.parent.is_symlink() or folder.is_symlink():
+        raise ValueError("工作目录不能是符号链接")
+    folder.mkdir(exist_ok=True)
+    if runtime.FROZEN:
+        return  # --board runs the embedded module in this directory
+    script = folder / "board.py"
+    if script.is_symlink():
+        raise ValueError("看板工具不能是符号链接")
+    content = board.__loader__.get_data(board.__file__)
+    if not script.exists() or script.read_bytes() != content:
+        script.write_bytes(content)
+
+
 @contextmanager
 def open_room(args):
     """Hold an exclusive room lock for the whole lifetime of the scheduler."""
@@ -106,37 +131,28 @@ def open_room(args):
         if not acquired:
             raise SystemExit("房间已在其他终端打开") from None
         exists = (room / "board.db").is_file()
-        config = dict(codex=1, agy=1, claude=0, timeout=600, max_turns=4)
+        config = dict(codex=1, agy=1, claude=0, dsh=0, timeout=600, max_turns=4)
         if exists:
             with board.database(room, False) as db:
                 config.update(json.loads(db.execute("SELECT config FROM room").fetchone()[0]))
         for key, value in vars(args).items():
             if value is None or key == "room":
                 continue
-            if exists and key in PROVIDERS and value != config[key]:
+            if exists and (key in PROVIDERS or providers.LOCAL.fullmatch(key)) and value != config.get(key, 0):
                 raise SystemExit("已有房间保留原成员。请省略人数参数或换用新房间名。")
             config[key] = value
-        if min(config[p] for p in PROVIDERS) < 0 or not 1 <= sum(config[p] for p in PROVIDERS) <= 6:
+        vendors = [*PROVIDERS, *(p for p in config if providers.LOCAL.fullmatch(p))]
+        if min(config[p] for p in vendors) < 0 or not 1 <= sum(config[p] for p in vendors) <= 6:
             raise SystemExit("成员数量非负，合计 1 到 6 人")
         if min(config["timeout"], config["max_turns"]) < 1:
             raise SystemExit("超时和调用上限必须为正数")
-        team = {f"{p}-{i+1}": p for p in PROVIDERS for i in range(config[p])}
+        team = {f"{p}-{i+1}": p for p in vendors for i in range(config[p])}
         if not exists:
             board.initialize(room, config, team)
         (room / "logs").mkdir(exist_ok=True)
         (room / "workspace" / "shared").mkdir(parents=True, exist_ok=True)
         for name in team:
-            folder = room / "workspace" / name
-            folder.mkdir(exist_ok=True)
-            if runtime.FROZEN:
-                continue  # --board runs the embedded module in this directory
-            script = folder / "board.py"
-            if script.is_symlink():
-                raise SystemExit(f"工具路径异常 {script}")
-            # zipapp modules live inside the archive. Workers need a real file.
-            content = board.__loader__.get_data(board.__file__)
-            if not script.exists() or script.read_bytes() != content:
-                script.write_bytes(content)
+            prepare_workspace(room, name)
         # Reopening never dispatches old work without a new human message.
         board.heartbeat(room, set())
         with board.database(room) as db:
@@ -183,16 +199,19 @@ def display(notes):
         print("".join(c for c in text if c.isprintable() or c in "\n\t"), flush=True)
 
 
-HELP = "直接输入发给全队，或 @成员 消息  |  /status  /history  /import 文件  /stop  /handoff 成员  /exit"
+HELP = "直接输入发给全队，或 @成员 消息  |  /add dsh  /status  /history  /import 文件  /stop  /quota  /model 成员 模型 [强度]  /memory  /remember 内容  /forget 编号  /handoff 成员 [接手人 任务]  /exit"
 
 
 class Room:
-    def __init__(self, room, config, team):
+    def __init__(self, room, config, team, *, interactive=False):
         self.path = room
         self.config = config
         self.team = team
         self.local_notes = set()
-        self.binaries = {}
+        self.watch_quota = False
+        self.next_quota = 0
+        self.samples = queue.Queue()
+        self.sampling = False
         self.active = {}
         self.deadline = None
         self.last_status = 0
@@ -206,17 +225,21 @@ class Room:
                 row = saved.get(name, dict(active_seconds=0.0, usage_through_call=0))
                 row.update(model=config.get(provider + "_model"), effort=config.get(provider + "_effort"),
                            calls=m["turns"], wakeups=max(0, m["turns"] - 1))
+                row.update(config.get("overrides", {}).get(name, {}))
                 self.stats[name] = row
                 save_stats(db, name, row)
         self.next_export = self.renew = 0
         recent = history(room, limit=6)
         self.shown = recent[-1]["id"] if recent else 0
-        print(f"房间 {room.name}  ·  {', '.join(team)}\n{room / 'board.md'}\n{HELP}", flush=True)
-        display(recent)
+        if not interactive:
+            print(f"房间 {room.name}  ·  {', '.join(team)}\n{room / 'board.md'}\n{HELP}", flush=True)
+            display(recent)
         self.publish()
 
     def publish(self):
         refresh(self.path, self.states, self.stats, self.active)
+        with board.database(self.path, False) as db:
+            self.pins = board.memory(db)
         self.next_export = time.monotonic() + 2
 
     def show_new(self):
@@ -226,23 +249,101 @@ class Room:
             self.local_notes.clear()
             self.shown = notes[-1]["id"]
 
+    def add_member(self, name):
+        """Join the exact requested slot once while holding the room scheduler lock."""
+        if self.deadline is not None:
+            raise ValueError("请在房间空闲时添加成员")
+        if not isinstance(name, str):
+            raise ValueError("请选择有效成员")
+        if name in self.team:
+            return dict(member=name, added=False, members=list(self.team))
+        if len(self.team) >= 6:
+            raise ValueError("房间最多 6 位成员")
+        provider = name.rpartition("-")[0]
+        if provider not in PROVIDERS and not providers.LOCAL.fullmatch(provider):
+            raise ValueError("未知成员类型，请先查看可用 Agent")
+        number = self.config.get(provider, 0) + 1
+        if name != f"{provider}-{number}":
+            raise ValueError(f"请选择下一位成员 {provider}-{number}")
+        if provider in PROVIDERS:
+            adapters.executable(provider)
+        else:
+            providers.local_command(provider)
+        prepare_workspace(self.path, name)
+        config = dict(self.config, **{provider: number})
+        row = dict(active_seconds=0.0, usage_through_call=0, calls=0, wakeups=0,
+                   model=config.get(provider + "_model"), effort=config.get(provider + "_effort"))
+        with board.database(self.path) as db:
+            db.execute("""INSERT INTO members(name,until,cursor)
+                          VALUES (?,0,(SELECT coalesce(max(id),0) FROM notes))""", (name,))
+            db.execute("UPDATE room SET config=?", (json.dumps(config),))
+            save_stats(db, name, row)
+        self.config = config
+        self.team[name] = provider
+        self.stats[name] = row
+        self.states[name] = "休眠"
+        self.publish()
+        return dict(member=name, added=True, members=list(self.team))
+
+    def set_model(self, name, model, effort="default"):
+        if self.deadline is not None or name not in self.team:
+            raise ValueError("请在空闲时选择有效成员")
+        provider = self.team[name]
+        if provider not in PROVIDERS:
+            raise ValueError("自定义成员使用本机命令配置的模型")
+        if provider=="dsh" and model!="default" and model not in subscriptions.dsh.MODELS:
+            raise ValueError("请选择 DeepSeek Harness 支持的模型")
+        levels = subscriptions.LEVELS
+        if effort != "default" and effort not in levels[provider].split():
+            raise ValueError("支持的强度 default " + levels[provider])
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:+-]{0,149}", model):
+            raise ValueError("模型 ID 无效")
+        options = dict(model=None if model == "default" else model,
+                       effort=None if effort == "default" else effort)
+        row = self.stats[name]
+        old = {key: row[key] for key in options}
+        if options == old:
+            print("模型和强度未改变")
+            return
+        self.config.setdefault("previous", {})[name] = old
+        self.config.setdefault("overrides", {})[name] = options
+        row.update(options)
+        with board.database(self.path) as db:
+            db.execute("UPDATE room SET config=?", (json.dumps(self.config),))
+            save_stats(db, name, row)
+        self.publish()
+        print(f"✓ {name} · {model} · {effort} 已保存，保留会话。/undo {name} 恢复上次设置")
+
+    def undo_model(self, name):
+        old = self.config.get("previous", {}).get(name)
+        if not old:
+            raise ValueError("暂无可恢复的模型设置")
+        self.set_model(name, old["model"] or "default", old["effort"] or "default")
+
+    def transfer(self, source, target, task):
+        if self.deadline is not None or source not in self.team or target not in self.team or source == target:
+            raise ValueError("请在空闲时选择两位不同成员")
+        if not task.strip() or len(task) > 1000:
+            raise ValueError("请提供 1–1000 字的下一步任务")
+        with board.database(self.path) as db:
+            self.dispatch_transfer(db, source, target, task)
+        self.show_new()
+
+    def dispatch_transfer(self, db, source, target, task):
+        context = board.handoff_context(db, source, target)
+        return self.deliver(db, context + "\n用户本次要求：" + task, target)
+
     def handoff(self, name):
         if name not in self.team or self.deadline is not None:
             print("请在全队空闲时指定成员，如 /handoff codex-1")
             return
         row = self.stats[name]
         with board.database(self.path) as db:
-            tasks = db.execute("SELECT id,status,title,result FROM tasks ORDER BY id DESC LIMIT 6").fetchall()
-            recent = db.execute("""SELECT author,body FROM notes WHERE author!='system'
-                                   ORDER BY id DESC LIMIT 6""").fetchall()
-            parts = [f"{name} 切换新会话。近期任务和对话摘录，详情见 read --full。"]
-            parts += [f"#{t['id']} {t['status']} {t['title'][:120]} {(t['result'] or '')[:240]}"
-                      for t in tasks]
-            parts += [f"{n['author']} {n['body'][:240]}" for n in reversed(recent)]
+            context = board.handoff_context(db, name, name)
             last = db.execute("SELECT coalesce(max(id),0) FROM notes").fetchone()[0]
             db.execute("""UPDATE members SET session=NULL, seen_note=?, seen_task=0,
                           cursor=?, waiting=0, state='idle' WHERE name=?""", (last, last, name))
-            board.post(db, "system", "\n".join(parts), "user")
+            board.post(db, "system", context, "user")
             row["archived"] = {k: row[k] for k in ("input_tokens","output_tokens","cache_read_tokens")
                                if k in row}
             save_stats(db, name, row)
@@ -264,10 +365,23 @@ class Room:
             if sys.stdin.isatty():
                 self.local_notes.add(note)
 
+    def monitor(self):
+        if not self.samples.empty():
+            sample = self.samples.get_nowait()
+            self.sampling = False
+            if self.watch_quota:
+                print(sample, flush=True)
+        if self.watch_quota and not self.sampling and time.monotonic() >= self.next_quota:
+            self.next_quota = time.monotonic() + 300
+            self.sampling = True
+            threading.Thread(target=lambda: self.samples.put(subscriptions.report(self.team)),
+                             daemon=True).start()
+
     def receive(self):
+        self.monitor()
         with board.database(self.path, False) as db:
             pending = db.execute("SELECT 1 FROM inbox WHERE note_id IS NULL LIMIT 1").fetchone()
-            changed = self.deadline is None and db.execute(
+            changed = board.memory(db) != self.pins or self.deadline is None and db.execute(
                 "SELECT 1 FROM notes WHERE id>? LIMIT 1", (self.shown,)).fetchone()
         if changed:
             self.show_new()
@@ -276,12 +390,18 @@ class Room:
             return
         with board.database(self.path) as db:
             db.execute("DELETE FROM inbox WHERE expires<=?", (time.time(),))
-            for row in db.execute("SELECT * FROM inbox WHERE note_id IS NULL ORDER BY rowid").fetchall():
-                note = self.deliver(db, row["body"], row["target"])
+            for row in db.execute("SELECT inbox.*,source FROM inbox LEFT JOIN transfers USING(id) WHERE note_id IS NULL ORDER BY inbox.rowid").fetchall():
+                if row["source"] and self.deadline is not None:
+                    note = -1
+                elif row["source"]:
+                    note = self.dispatch_transfer(db, row["source"], row["target"], row["body"])
+                else:
+                    note = self.deliver(db, row["body"], row["target"])
                 db.execute("UPDATE inbox SET note_id=?,body=NULL WHERE id=?", (note, row["id"]))
 
     def deliver(self, db, line, target):
         if self.deadline is None:
+            releases.refresh()
             self.deadline = time.monotonic() + self.config["timeout"]
             self.last_status = 0
             self.counts = dict.fromkeys(self.team, 0)
@@ -304,6 +424,8 @@ class Room:
                        (turn.session, state, name))
             save_stats(db, name, row)
             if error:
+                if "不支持所选模型" in error and name in self.config.get("previous", {}):
+                    error += f"。可用 /undo {name} 恢复或在网页选择其他模型"
                 board.post(db, "system", f"{name} · {error}。消息 {turn.ids} 处理未确认。", "user")
                 # A failed call may have read new input just before it died.
                 # Re-show that context on the next explicit request, without
@@ -340,13 +462,15 @@ class Room:
         try:
             if self.counts[name] >= self.config["max_turns"]:
                 raise RuntimeError("已达本轮调用上限，可在空闲后追问")
-            if provider not in self.binaries:
-                self.binaries[provider] = adapters.executable(provider)
+            if provider in PROVIDERS:
+                launch, turn_type = adapters.executable(provider), adapters.Turn
+            else:
+                launch, turn_type = providers.local_command(provider), adapters.TextTurn
             if time.monotonic() >= self.deadline:
                 return
             ids = board.start_turn(self.path, name)
-            turn = adapters.Turn(self.path, member, self.binaries[provider], provider, ids,
-                                 max(1, int(self.deadline - time.monotonic())), self.stats[name])
+            remaining = max(1, int(self.deadline - time.monotonic()))
+            turn = turn_type(self.path, member, launch, provider, ids, remaining, self.stats[name])
         except (RuntimeError, OSError) as exc:
             self.states[name] = str(exc)
             self.last_status = 1
@@ -397,6 +521,8 @@ class Room:
             return False
         if line == "/stop":
             self.stop()
+        elif line == "/usage":
+            return self.handle("/quota")
         elif line == "/status":
             for name in self.team:
                 print(name, self.states[name], flush=True)
@@ -410,8 +536,63 @@ class Room:
                 self.publish()
             except (ValueError, OSError) as exc:
                 print(f"导入失败 {exc}")
-        elif line.startswith("/handoff "):
-            self.handoff(line.split(maxsplit=1)[1].lstrip("@"))
+        elif line and line.split()[0] in ("/add", "/quota", "/memory", "/remember", "/forget", "/handoff", "/model", "/undo"):
+            cmd, *args = line.split()
+            try:
+                if cmd == "/add":
+                    if len(args) != 1:
+                        print("/add 类型，例如 /add dsh。加入后可读房间记录和文件，群发会消耗额度。")
+                        print("可选", ", ".join(p["provider"] for p in providers.available()["providers"] if p["detected"]))
+                    else:
+                        vendor = args[0]
+                        if vendor not in PROVIDERS and not providers.LOCAL.fullmatch(vendor):
+                            raise ValueError("请用 /add 查看可选类型")
+                        result = self.add_member(f"{vendor}-{self.config.get(vendor, 0)+1}")
+                        print(result["member"], "已加入，尚未唤醒")
+                elif cmd == "/quota":
+                    if args in (["on"], ["off"]):
+                        self.watch_quota = args == ["on"]
+                        self.next_quota = 0
+                        print("本次打开期间每五分钟刷新" if self.watch_quota else "已停止监控")
+                    elif args:
+                        print("/quota [on|off]")
+                    elif self.deadline is not None or self.sampling:
+                        print("可输入 /quota on 开启后台监控")
+                    else:
+                        print(subscriptions.report(self.team))
+                elif cmd == "/undo":
+                    if len(args) != 1:
+                        raise ValueError("/undo 成员")
+                    self.undo_model(args[0])
+                elif cmd == "/model":
+                    if not args:
+                        for name, row in self.stats.items():
+                            print(name, row["model"] or "default", row["effort"] or "default")
+                    elif len(args) in (2, 3):
+                        self.set_model(*args)
+                    else:
+                        raise ValueError("/model 成员 模型 [强度]")
+                elif cmd == "/handoff":
+                    if len(args) == 1:
+                        self.handoff(args[0].lstrip("@"))
+                    elif len(args) >= 3:
+                        self.transfer(args[0].lstrip("@"), args[1].lstrip("@"), line.split(maxsplit=3)[3])
+                    else:
+                        raise ValueError("/handoff 原成员 接手人 下一步任务")
+                else:
+                    with board.database(self.path) as db:
+                        if cmd == "/remember" and args:
+                            pins = board.edit_memory(db, text=line.split(maxsplit=1)[1])
+                        elif cmd == "/forget" and len(args) == 1 and args[0].isascii() and args[0].isdigit():
+                            pins = board.edit_memory(db, remove=int(args[0]))
+                        elif cmd == "/memory":
+                            pins = board.memory(db)
+                        else:
+                            raise ValueError("/remember 内容 或 /forget 编号")
+                    print("\n".join(f"#{r['id']} {r['body']}" for r in pins) or "暂无公共记忆")
+                    self.publish()
+            except (ValueError, RuntimeError, OSError) as exc:
+                print(exc)
         elif line.startswith("/"):
             print(HELP, flush=True)
         elif line:
@@ -455,7 +636,7 @@ def chat(room, ui=None):
                 room.tick()
                 prompt |= room.deadline is None
             if prompt and sys.stdin.isatty():
-                print("You > ", end="", flush=True)
+                print(ui.prompt(room) if ui else "You > ", end="", flush=True)
                 prompt = False
             if eof:
                 if room.deadline is None:
@@ -501,12 +682,12 @@ def doctor(args):
         if getattr(args, provider) == 0:
             continue
         try:
-            path = adapters.executable(provider)
+            choice = adapters.selected(provider)
         except RuntimeError as exc:
             print(exc)
             required_missing |= bool(getattr(args, provider))
         else:
-            print(f"{provider}: {path}")
+            print(f"{provider}: {choice['version']} · {choice['source']} · {choice['path']}")
             found += 1
     print("仅检查 CLI 启动。账号登录、网络和额度未验证。")
     return int(not found or required_missing)
@@ -543,6 +724,9 @@ def main():
     parser.add_argument("--room", default="default", help="Room name (default: default)")
     parser.add_argument("--codex", type=int, help="Members on creation (default 1)")
     parser.add_argument("--claude", type=int, help="Claude Code members (default 0)")
+    parser.add_argument("--dsh", type=int, help="DeepSeek Harness members (default 0)")
+    parser.add_argument("--dsh-model", choices=subscriptions.dsh.MODELS)
+    parser.add_argument("--dsh-effort", choices=subscriptions.dsh.EFFORTS)
     parser.add_argument("--claude-model")
     parser.add_argument("--claude-effort", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--agy", type=int, help="Members on creation (default 1)")
@@ -553,8 +737,9 @@ def main():
     parser.add_argument("--codex-effort", choices=["none", "minimal", "low", "medium", "high", "xhigh"])
     parser.add_argument("--agy-effort", choices=["none", "low", "medium", "high", "xhigh", "max"])
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--web", action="store_true", help="Open local browser UI")
     modes.add_argument("--menu", action="store_true", help="Open the interactive terminal")
-    modes.add_argument("--register", choices=PROVIDERS, help="Add or replace the personal-agent MCP entry")
+    modes.add_argument("--register", choices=("codex","agy","claude"), help="Add or replace the personal-agent MCP entry")
     modes.add_argument("--mcp", action="store_true", help="Serve local MCP over stdio")
     modes.add_argument("--import-history", metavar="FILE_OR_SESSION")
     parser.add_argument("--with-sessions", action="store_true", help="Enable local session tools for MCP")
@@ -568,6 +753,11 @@ def main():
         runtime.load_proxy(HOME)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
+    if not (args.doctor or args.register or args.import_history or os.getenv("PERSONAL_AGENT_CHILD")):
+        releases.refresh()
+    if vars(args).pop("web") or (runtime.FROZEN and len(sys.argv) == 1 and (sys.stdin is None or "web" in Path(sys.executable).stem.lower())):
+        import webui
+        return webui.launch(sys.modules[__name__])
     if vars(args).pop("menu") or (len(sys.argv) == 1 and sys.stdin.isatty()):
         import terminal
         return terminal.Terminal(sys.modules[__name__]).run()

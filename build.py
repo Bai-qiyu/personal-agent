@@ -8,8 +8,8 @@ import zipfile
 from main import VERSION
 
 ROOT = Path(__file__).resolve().parent
-APP = ("main.py", "adapters.py", "board.py", "bridge.py", "transcripts.py", "runtime.py", "terminal.py")
-SOURCE = APP + ("README.md", "README.en.md", ".gitignore", "build.py", "smoke.py", ".github/workflows/test.yml")
+APP = ("main.py", "adapters.py", "board.py", "bridge.py", "transcripts.py", "runtime.py", "terminal.py", "subscriptions.py", "webui.py", "dsh.py", "releases.py", "providers.py", "ui.html")
+SOURCE = APP + ("README.md", "README.en.md", ".gitignore", "build.py", "smoke.py", "web_smoke.py", "test_releases.py", ".github/workflows/test.yml")
 
 
 def build():

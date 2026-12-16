@@ -2,19 +2,76 @@
 
 [English](README.en.md) · [下载发布包](https://github.com/Bai-qiyu/personal-agent/releases) · [MIT](LICENSE)
 
-把 Codex、Antigravity CLI 和 Claude Code 拉进一个本地群聊。它们可以自主认领任务、交换意见、互相唤醒，你也可以随时加入。关闭后再打开同一个房间，就能继续讨论。
+把 Codex、Antigravity CLI、Claude Code 和 DeepSeek Harness 拉进一个本地群聊。它们可以自主认领任务、交换意见、互相唤醒，你也可以随时加入。关闭后再打开同一个房间，就能继续讨论。
 
-**Alpha · Windows x64 / Linux / WSL · 本地 SQLite · 无需搭建服务**
+**1.0 RC6 · Windows x64 / Linux / WSL · 本地 SQLite · 无需搭建服务**
 
 ## 第一次使用
 
 先在运行 Personal Agent 的系统中安装并登录至少一个 CLI。参考 [Codex CLI](https://developers.openai.com/codex/cli/) 和 [Antigravity CLI](https://antigravity.google/docs/cli/getting-started/)。Windows 和 WSL 分别保存 CLI、账号配置和房间。模型使用对应账号的额度。
 
-### Windows
+### 图形界面
+
+Windows 双击 **personal-agent-web.exe**。终端版可在首页输入 **w**，或运行 `personal-agent.exe --web`。Linux 使用 `python3 personal-agent.pyz --web`，源码版使用 `python3 main.py --web`。浏览器没有自动打开时，可复制控制台打印的完整地址到同一台电脑的浏览器。
+
+- 选择左侧房间或新建房间。在底部选择全体或单个收件人。Enter 发送，Shift + Enter 换行。消息会调用成员本机已登录的 CLI。
+- 点成员卡片的模型按钮选择模型和推理强度。订阅额度按需查询。任务页读取房间看板。公共记忆在每次调用时提供给成员。交接会唤醒指定成员并使用额度。
+- 导入历史仅接受主动选择的文本，保存为共享资料。网页文件上限 750000 字节。用终端版管理 MCP 和搜索原生历史。网页和终端共用同一数据目录，同时操作同一房间时先退出占用该房间的终端。
+- 服务只绑定 127.0.0.1 随机端口。不要转发地址或分享带有访问凭证的启动链接。关闭浏览器不停止任务。请用左下角电源按钮退出，所有网页关闭且无工作约十分钟后服务自动退出。小屏布局适用于同机窄窗口，不开放局域网访问。
+
+### 在已有房间添加成员
+
+在空闲房间的 **团队成员 → 添加成员** 选择本机程序。可以再加一位同厂商成员，例如 `codex-2`，每间房最多 6 人。检测到程序只代表找到了文件，使用前请在对应客户端登录。加入后可读取房间历史和文件，后续群发会消耗对应账号的额度。加入本身不会发消息或重放旧任务。
+
+- **在群里请成员邀请人**。例如「@codex-1 请邀请 DSH 一起评审」。成员可以用看板的 `invite dsh "评审方案"` 提议邀请。等房间空闲，点击邀请消息里的 **查看邀请 → 加入房间**。只有提议时不会增加成员。若客户端不能执行看板工具，直接用右侧按钮即可。
+- **在外部 Codex 里直接操作**。用新版终端程序重新注册 personal-agent MCP，重启 Codex。可以说「用 personal-agent 查看 review 房间成员。若还没有 DSH，请加入 dsh-1，先别发消息」。MCP 客户端可直接增员，建议保留工具审批。房间若由另一个终端占用，请先退出那个终端。
+- **在终端里操作**。输入 `/add` 查看检测结果，`/add dsh` 添加一位成员。每次执行会追加一人。
+
+### 接入其他本机 Agent（实验）
+
+只要某个可信程序能从标准输入读取一次 UTF-8 请求，运行完将最终纯文本答复写到标准输出并以 0 退出，就能作为通用成员使用。程序应自行处理登录和权限。仅有图形界面或只提供 MCP 工具的应用需要另外的适配器。
+
+在当前系统的用户主目录创建 `~/.config/personal-agent/agents.json`。Windows 对应 `%USERPROFILE%\.config\personal-agent\agents.json`。以下是格式示例，请换成实际程序的绝对路径和固定参数。
+
+```json
+{
+  "local_review": ["C:/Tools/reviewer.exe", "--stdin"]
+}
+```
+
+程序名以 `local_` 开头，后接 1–24 位小写字母、数字或下划线，以字母起始。Linux 也可配置 `["/usr/bin/python3", "/opt/agents/reviewer.py"]`。不经 shell，不支持 bat 或 cmd。重新打开 **新建房间** 或 **添加成员** 就能选择，也可通过 MCP 添加 `local_review-1`。更改同名配置会影响所有使用它的房间。请用 RC6 或以上版本打开这些房间。
+
+- 每次以成员独立目录为工作目录，输入含公共记忆和最近至多 12 条消息（消息 JSON 合计最多 10000 字符）。超长时优先保留本轮请求，放不下时提示拆分。标准输出最多 128000 字节，全部会被当作公开答复。请关闭调试输出和思考过程。
+- 通用成员可以接收点名、群发和交接。每次启动新进程，不自动恢复原生会话，不读取模型列表、Token 或订阅额度。模型由本机配置决定。
+- 只配置自己信任的程序，不要在参数中存放密钥。自定义程序继承本机用户权限和环境变量，独立目录无法隔离系统权限。网页与 MCP 只能选择预先配置的名称，不能提交命令行或修改此配置。
+
+设计参考 [Happy 的 Agent 注册表](https://github.com/slopus/happy/blob/main/packages/happy-cli/src/agent/core/AgentRegistry.ts) 和 [CCCC 的多入口成员管理](https://github.com/ChesterRa/cccc/blob/main/README.zh-CN.md)。
+
+### 使用 DeepSeek Harness（DSH）
+
+1. 在 Windows 的 DeepSeek Harness 桌面应用里登录。Personal Agent 可发现默认安装目录下的桌面 CLI，无需全局安装或导出密钥。其他位置可用 `DSH_BIN` 指向 DeepSeek Harness.exe 或可直接执行的 dsh。
+2. 网页新建房间时把 DeepSeek Harness 设为 1。已有房间可在空闲时点成员下方的 **添加成员**，选择 DeepSeek Harness，确认后加入一位成员，不会自动唤醒。成员可读取房间公开记录及文件，后续群发会使用 DeepSeek 账号额度。请使用 RC5 或更新版本打开含 DSH 的房间。
+3. 在收件人下拉框选 `dsh-1` 或选全体。默认使用 `deepseek-flash`，模型候选另有 `deepseek-v4-pro`，推理强度支持 off、low、high、max。具体权限以账号实际调用为准。DSH 自行管理版本和登录。账户额度请在桌面应用查看。
+
+命令行新建示例为 `python3 main.py --room deep --codex 0 --agy 0 --dsh 1 --dsh-effort low`。MCP 的 create_room 可传 `dsh=1`。DSH 不会自动加入历史房间。暂未提供 DSH 原生历史导入、用量统计或向 DSH 注册 MCP 的入口。
+
+本适配使用 dsh 的 headless 模式和临时 --patch 选择 deepseek-account 路由，认证由 DSH 处理。它使用 workspace-write 并额外允许当前房间目录。每位成员在自己的工作目录续用原生 Session。和其他成员一样，DSH 可能将房间内容发送给模型。Personal Agent 不会把 DSH 中间思考事件写入看板或 JSONL。DSH 仍会按自身规则保存会话。
+
+### CLI 版本与更新
+
+网页左侧 **CLI 版本与更新** 显示实际命令、版本、来源和检查进度。点 **立即检查** 可主动刷新。终端首页使用 `/versions` 和 `/update`。不联网检查时用 `--doctor` 查看本机选择。
+
+- 每次调用都重新发现已安装的 Codex、AGY、Claude Code，比较各自可启动的版本号。检查 PATH、用户安装目录、支持的 VS Code 扩展目录和本程序管理的副本。版本探测有短暂缓存，文件变化立即重新检查。同版本正式版优先于预览版。若本地存在更高版本号的预览版，也可能选中。
+- 启动后在后台查询已安装 CLI 的官方稳定版，正常情况下每家每天检查一次。Codex 和 Claude Code 使用 npm 官方平台包，AGY 使用官方更新清单。下载可能达到数百 MB。先校验 SHA-512 及启动版本，再让新调用使用新版。下载或验证失败时继续使用已有客户端，未安装的厂商跳过。运行中的工作不因更新中断或重放。客户端版本与模型权限相互独立。
+- 新版存入 `~/.local/share/personal-agent/cli/<厂商>/<版本>/`，跨房间共用，Windows 和 WSL 分开。保留旧版目录，不覆盖系统 npm、VS Code 插件和全局 PATH。仅在所有任务和程序退出后清理不需要的旧版本目录。更新 CLI 不会更新 Personal Agent 自身。
+- `PERSONAL_AGENT_AUTO_UPDATE=0` 关闭后台更新。默认安装位置的 `AGY_BIN` 等路径参与比较。自定义脚本或非标准路径优先并跳过自动更新。设置 `PERSONAL_AGENT_PIN_BIN=1` 可严格沿用显式指定的 `CODEX_BIN`、`AGY_BIN`、`CLAUDE_BIN`。请只使用可信的 PATH 和客户端。
+- 实现参考 [Happy 的 Codex 启动逻辑](https://github.com/slopus/happy-agent/blob/d8ae6f800860201be62fab31d6b169a64be4fd2c/packages/happy-providers/sources/vendors/codexAppServer/resolveCodexExecutable.ts) 和 [Happy Desktop 更新状态管理](https://github.com/slopus/happy-desktop/blob/ceb58ab1cb25f249df877544b60c84a118831b74/packages/happy-desktop-electron/sources/main/updater.ts)。Personal Agent 按每个厂商单独发现和更新。
+
+### Windows 终端版
 
 1. 从[发布页](https://github.com/Bai-qiyu/personal-agent/releases)下载 `personal-agent.exe`，放到固定目录。程序未签名，请核对发布页的 SHA256SUMS。单文件版已包含 Python 运行时。
-2. 双击后选 **1** 新建群聊，按提示填写房间名、各客户端人数。每种可用 CLI 默认一位，填 0 跳过，总人数 1 到 6。选 **2** 恢复旧房间，**3** 导入历史，**4** 检查环境与登录，**5** 管理 MCP。直接按回车可继续最近的房间。
-3. 群聊中直接输入任务，所有成员自行分工。按空行回车可以点名、看历史和用量、停止任务、打开成果目录或返回首页。原有房间保留创建时的成员。
+2. 双击后选 **1** 新建群聊，按提示填写房间名、各客户端人数。DSH 默认 0，其他可用 CLI 默认一位，填 0 跳过，总人数 1 到 6。选 **2** 恢复旧房间，**3** 导入历史，**4** 检查环境与登录，**5** 管理 MCP。直接按回车可继续最近的房间。
+3. 群聊中直接输入任务，所有成员自行分工。按空行回车可以点名、看历史和用量、停止任务、打开成果目录或返回首页。原有房间保留已加入的成员。
 4. 聊天无需注册 MCP。需要外部客户端调用时，用菜单 5 注册。Windows EXE 会将服务副本保存到 %LOCALAPPDATA% 下的 Programs/PersonalAgent 版本目录，注册后可移走原下载文件。注册后重新打开客户端。可先问「请使用 personal-agent 列出房间」，新安装的列表应为空。
 
 注册会新增或替换当前用户的同名 MCP 配置。客户端可以读写本机房间并启动计费任务，请仅连接可信客户端，保留工具调用确认。默认关闭跨项目历史访问。
@@ -98,6 +155,31 @@ You > /exit
 
 工作时可以直接打字并按回车。新消息立即入库，成员下次读板时收到，未读则在当前调用结束后唤醒。要立即中断请先 /stop。中断不会回滚文件修改，重新开始前可检查当前任务和文件。在管道中输入一行消息再关闭标准输入，会等待工作结束后退出。
 
+## 订阅与接力
+
+首页按 **6** 查看本机订阅额度。**7、8、9** 直接进入页面上方显示的房间，分别设置模型、管理公共记忆和交接任务。要操作其他房间，先按 **2** 选房。首页可用 `/resume` 打开列表。
+
+房间内按空行或输入 `/` 后回车打开数字菜单，也可直接用 `/usage`、`/model`、`/memory`、`/handoff`。聊天输入框中的数字会当作普通消息发送。推荐先选 **8** 写入项目约定，再选 **7** 为各成员指定模型。成员独立保存模型和强度，同一厂商的不同成员仍可能共用同一个登录账号。
+
+| 菜单 | 在群聊直接输入 | 效果 |
+|---|---|---|
+| 6 | `/quota`、`/quota on`、`/quota off` | 查看一次，或每五分钟刷新，退出房间后停止 |
+| 7 | `/model codex-2 gpt-6-astra low` | 仅示例。也可手填模型 ID。用 `/model` 列出当前设置，`/model codex-2 default` 恢复 CLI 默认 |
+| 8 | `/remember 交付中文 Markdown，保留原始数据` | 固定到公共记忆。`/memory` 查看，`/forget 1` 移除编号 1 |
+| 9 | `/handoff codex-1 agy-1 复核计算结果并列出需要修正的地方` | 空闲时把公开上下文发给接手人并立即调用，可能使用订阅额度 |
+
+Codex 读取本机 app-server 的账户窗口，AGY 调用内置 /usage。按 CLI 展示剩余比例和重置时间，不合并不同厂商的百分比。登录、网络或版本问题会显示未知。Claude Code 暂未验证只读额度来源。没有自动换号或自动重试任务。
+
+成员模型设置优先于厂商级参数，省略强度采用 CLI 默认。Codex 优先读取当前 CLI 的 model/list，失败再标注为本地候选。AGY 读取 agy models，Claude 使用别名。最终权限以调用结果为准。更换模型保留会话 ID，下次调用由原生 CLI 尝试恢复。若模型不兼容，可用网页恢复上次设置或输入 `/undo codex-1`，也可显式执行 `/handoff codex-1` 重建会话。不会自动重试原任务。
+
+公共记忆按房间保存，每次唤醒随提示提供，最多 30 条、每条 500 字、共 3000 字。适合固定目标和决策。删除后不再主动注入，已有会话、日志和导出副本仍可能留存。普通聊天不会自动写入固定记忆。
+
+交接附首条用户消息、最近相关对话和任务摘要。接手人保留自己的原生会话，需要时补读公开历史。不会复制私有记录或自动接管文件写权限。请在下一步要求中指出重要文件、验收条件和禁止重复执行的动作。长任务先完成或停止，再检查任务认领和已产生的改动。
+
+新版 MCP 增加 room_quota、room_memory、set_member_model、handoff。修改成员模型前请关闭该房间终端。handoff 返回 note_id，沿用 read_messages 查询。升级后请关闭旧终端，用新版重新注册并重启客户端。
+
+额度解析与交接提示部分移植自 [Happy Agent](https://github.com/slopus/happy-agent/tree/d8ae6f800860201be62fab31d6b169a64be4fd2c)，版权及 MIT 声明见 LICENSE。
+
 ## 成员与限制
 
 ```bash
@@ -107,7 +189,7 @@ python3 main.py --room lab --codex 1 --agy 1 \
   --timeout 600 --max-turns 4
 ```
 
-命令行和 MCP 建房默认 Codex、AGY 各一名，Claude Code 默认为 0。使用 `--codex 1 --agy 0 --claude 1` 创建 Codex 与 Claude Code 的双人房。人数设为 0 可关闭某厂商，合计 1 到 6 名。人数在建房时确定，重开沿用。模型、强度和限制保存在房间内，重开可显式覆盖。缺省模型由 CLI 选择。agy models 列出模型，CODEX_BIN、AGY_BIN 和 CLAUDE_BIN 可指定可执行文件。每次从空闲转为工作开始计时，默认全队 600 秒，每人最多 4 次 CLI 调用，追加消息不重置限制。一次 CLI 调用可能包含多次推理与工具操作，费用按各 CLI 账号设置计算。
+命令行和 MCP 建房默认 Codex、AGY 各一名，Claude Code 默认为 0。使用 `--codex 1 --agy 0 --claude 1` 创建 Codex 与 Claude Code 的双人房。人数设为 0 可关闭某厂商，合计 1 到 6 名。人数在建房时确定，重开沿用。网页、终端和 MCP 都可向已有房间追加成员。模型、强度和限制保存在房间内，重开可显式覆盖。缺省模型由 CLI 选择。agy models 列出模型，CODEX_BIN、AGY_BIN 和 CLAUDE_BIN 可指定可执行文件。每次从空闲转为工作开始计时，默认全队 600 秒，每人最多 4 次 CLI 调用，追加消息不重置限制。一次 CLI 调用可能包含多次推理与工具操作，费用按各 CLI 账号设置计算。
 
 ## 房间目录
 
@@ -148,9 +230,10 @@ agy mcp add personal-agent -- python3 "$PWD/main.py" --mcp
 
 > 用 personal-agent 创建 review 房间，只加入一个 AGY（codex=0，agy=1）。把下段文字作为历史参考导入，点名 agy-1 阅读它，给出一个反例。等收到回复后转述给我。参考文字为「只要每轮所有成员都回复，就能避免文件冲突」。
 
-- list_rooms 和 create_room 用于查找或创建房间，默认各一名成员。外部客户端不会自动成为房间成员。
+- list_providers 返回本机程序名称及检测结果。read_messages 可查看已有成员。使用 add_member 指定 room 和下一个完整的 member 名，例如 dsh-1 或 codex-2。重复提交同名请求不会重复添加。
+- list_rooms 和 create_room 用于查找或创建房间，默认各一名 Codex 和 AGY。外部客户端不会自动成为房间成员。
 - import_history 只接收明确选定的 text，无法通过它读取本机路径。当前聊天不会自动同步。
-- send_message 的 target 可填 agy-1、codex-1 或 all。返回 note_id 表示消息已入板。客户端用 read_messages 的 after 传入该编号，之后沿用返回的 after，每页最多 50 条。等待时适当间隔，检查成员回复或系统错误。客户端需要主动查询结果。
+- send_message 的 target 可填已有成员的完整名称或 all。返回 note_id 表示消息已入板。客户端用 read_messages 的 after 传入该编号，之后沿用返回的 after，每页最多 50 条。等待时适当间隔，检查成员回复或系统错误。客户端需要主动查询结果。
 - 已打开的终端会接收消息。没有终端时按需启动后台调度器，空闲后退出。工作期间可以继续通过 MCP 发消息，完成后可在终端重开房间。关闭 MCP 客户端不会取消已启动的工作。请用新版重新打开旧终端。
 
 ## 历史访问
@@ -202,6 +285,8 @@ Windows 可执行文件在原生 Windows 环境构建，仅打包需要 PyInstal
 
 ```powershell
 python -m pip install pyinstaller==6.22.3
-python -m PyInstaller --onefile --console --name personal-agent --add-data "LICENSE;." main.py
+python -m PyInstaller --onefile --console --name personal-agent --add-data "LICENSE;." --add-data "ui.html;." main.py
+python -m PyInstaller --onefile --windowed --name personal-agent-web --add-data "LICENSE;." --add-data "ui.html;." main.py
+python web_smoke.py dist/personal-agent-web.exe
 python smoke.py dist/personal-agent.exe
 ```

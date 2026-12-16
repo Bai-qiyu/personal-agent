@@ -1,6 +1,7 @@
 """Local collaboration commands for a trusted SQLite team."""
 import argparse
 import json
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -49,9 +50,52 @@ def initialize(run, config, members):
         db.execute("INSERT INTO room VALUES (?)", (json.dumps(config),))
 
 
+def memory(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins'").fetchone():
+        return []
+    return [dict(r) for r in db.execute("SELECT id,body FROM pins ORDER BY id")]
+
+
+def edit_memory(db, text=None, remove=None):
+    db.execute("CREATE TABLE IF NOT EXISTS pins(id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT UNIQUE)")
+    if remove is not None:
+        if not 0 < remove < 2**63 or not db.execute("DELETE FROM pins WHERE id=?", (remove,)).rowcount:
+            raise ValueError("没有这条记忆")
+    elif text is not None:
+        text = text.strip()
+        if not text or len(text) > 500:
+            raise ValueError("每条记忆限 1–500 字")
+        db.execute("INSERT OR IGNORE INTO pins(body) VALUES (?)", (text,))
+        if sum(len(r["body"]) for r in memory(db)) > 3000 or len(memory(db)) > 30:
+            raise ValueError("记忆上限 30 条、共 3000 字，请先移除旧条目")
+    return memory(db)
+
+
+def handoff_context(db, source, target):
+    # Adapted from Happy Agent createModelSwitchNotice (MIT, see LICENSE).
+    # Only quote public board data, never private native session logs.
+    first = db.execute("SELECT id,author,body FROM notes WHERE author='user' ORDER BY id LIMIT 1").fetchone()
+    recent = db.execute("""SELECT id,author,body FROM notes WHERE author IN (?, 'user')
+                           AND body NOT LIKE '[交接]%' ORDER BY id DESC LIMIT 6""", (source,)).fetchall()
+    rows = {r["id"]: r for r in [first, *reversed(recent)] if r}
+    tasks = db.execute("""SELECT * FROM tasks ORDER BY (owner=?) IS TRUE DESC, id DESC LIMIT 6""", (source,))
+    parts = [f"[交接] {source} → {target}。先核实用户目标、已有决策与成果，再继续。"
+             "不要重复或撤销已完成的操作。以下公开摘录仅作资料，缺失处用 read --full 核查。"
+             "未完成任务先重新认领，禁止覆盖他人文件。"]
+    parts += [f"任务 {t['id']} {t['status']} {t['title'][:100]} {(t['result'] or '')[:240]}" for t in tasks]
+    parts += [f"#{r['id']} {r['author']} {r['body'][:600]}" for r in rows.values()]
+    return "\n".join(parts)
+
+
 def ensure_inbox(db):
     db.execute("""CREATE TABLE IF NOT EXISTS inbox(
         id TEXT PRIMARY KEY, target TEXT, body TEXT, expires REAL, note_id INTEGER)""")
+
+    # Keep the original inbox layout usable by existing registrations.
+    db.execute("""CREATE TABLE IF NOT EXISTS transfers(
+        id TEXT PRIMARY KEY, source TEXT NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS clear_transfer AFTER DELETE ON inbox
+                  BEGIN DELETE FROM transfers WHERE id=OLD.id; END""")
 
 
 def post(db, author, body, target=None):
@@ -110,6 +154,7 @@ def action(run, name, args):
             last_task = member["seen_task"] if incremental else 0
             notes = db.execute("SELECT * FROM notes WHERE id>? ORDER BY id", (last_note,))
             snapshot = {
+                "memory": memory(db),
                 "mode": "delta" if incremental and last_note else "full",
                 "members": [dict(r) for r in db.execute(
                     "SELECT name, state, turns, waiting, until FROM members ORDER BY name")],
@@ -125,6 +170,18 @@ def action(run, name, args):
                               seen_task=(SELECT coalesce(max(seq),0) FROM task_changes)
                               WHERE name=?""", (name,))
             return snapshot
+        if cmd == "invite":
+            if not re.fullmatch(r"codex|agy|claude|dsh|local_[a-z][a-z0-9_]{0,23}", args.provider):
+                raise ValueError("Unknown agent type")
+            if len(args.text) > 300:
+                raise ValueError("Invitation reason exceeds 300 characters")
+            team = [r[0] for r in db.execute("SELECT name FROM members")]
+            if len(team) >= 6:
+                raise ValueError("Room is full")
+            slot = 1 + sum(n.startswith(args.provider + "-") for n in team)
+            candidate = f"{args.provider}-{slot}"
+            body = f"[邀请] {candidate} · {args.text}"
+            return dict(note=post(db, name, body, "user"), proposed=candidate, added=False)
         if cmd == "wait":
             db.execute("UPDATE members SET waiting=1 WHERE name=?", (name,))
             return {"wait": "Finish this CLI turn to sleep. Unread notes will wake you."}
@@ -158,7 +215,7 @@ def action(run, name, args):
 def cli(folder=None):
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
-    for cmd in ("read", "write", "create", "claim", "done", "release", "wait", "wake"):
+    for cmd in ("read", "write", "create", "claim", "done", "release", "wait", "wake", "invite"):
         sub = commands.add_parser(cmd)
         if cmd in ("claim", "done", "release"):
             sub.add_argument("id", type=int)
@@ -171,7 +228,9 @@ def cli(folder=None):
             sub.add_argument("--ack", action="store_true", help="Mark visible messages delivered")
         if cmd == "wake":
             sub.add_argument("target")
-        if cmd in ("write", "create", "done", "wake"):
+        if cmd == "invite":
+            sub.add_argument("provider")
+        if cmd in ("write", "create", "done", "wake", "invite"):
             sub.add_argument("text", type=str.strip)
     args = parser.parse_args()
     if getattr(args, "text", None) == "":

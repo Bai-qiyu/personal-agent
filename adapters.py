@@ -8,12 +8,23 @@ import subprocess
 import time
 import sys
 
+import re
+import threading
+import tempfile
+
+import dsh
+import releases
 import runtime
+import board
 
 
 def launch(binary):
     """Avoid passing prompts through cmd.exe, including for npm CLI shims."""
     path = Path(binary)
+    if runtime.WINDOWS:
+        desktop = dsh.desktop_command(path)
+        if desktop:
+            return desktop
     if path.suffix.lower() == ".py":
         python = shutil.which("python") if runtime.FROZEN else sys.executable
         if not python:
@@ -28,26 +39,137 @@ def launch(binary):
     return [str(path)]
 
 
+_versions = {}
+_version_lock = threading.Lock()
+
+
+def cli_env(binary):
+    """Include the matching Codex helper tools, just for the launched process."""
+    env = os.environ.copy()
+    path = Path(binary)
+    if runtime.WINDOWS and dsh.desktop_command(path):
+        env["ELECTRON_RUN_AS_NODE"] = "1"
+    if path.stem.lower()=="codex" and path.parent.name=="bin":
+        tools = path.parent.parent/"codex-path"
+        if tools.is_dir():
+            env["PATH"] = str(tools)+os.pathsep+os.environ.get("PATH","")
+    return env
+
+
+def probe_version(binary):
+    try:
+        result = subprocess.run(launch(binary)+["--version"], capture_output=True, env=cli_env(binary),
+                                stdin=subprocess.DEVNULL, timeout=30 if "DeepSeek Harness" in binary else 10, **runtime.detached())
+        if result.returncode == 0:
+            raw = (result.stdout+b" "+result.stderr).decode(errors="replace")
+            found = re.search(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?",raw)
+            return found[0].rstrip(".") if found else "未知"
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def candidates(provider):
+    override = os.getenv(provider.upper()+"_BIN")
+    if override:
+        path = Path(shutil.which(override) or override)
+        if releases.pinned(provider):
+            yield path, "指定路径"
+            return
+        yield path, "本机"
+    for exe in releases.managed(provider):
+        yield exe, "Personal Agent"
+    if runtime.WINDOWS and provider=="dsh":
+        yield dsh.desktop(), "DeepSeek Harness"
+    home=Path.home()
+    exe=provider+releases.SUFFIX
+    for part in os.get_exec_path():
+        # Windows npm shims in WSL are not Linux installations.
+        if not os.path.isabs(part) or (not runtime.WINDOWS and re.match(r"^/mnt/[a-z]/",part)) or Path(part)==Path.cwd():
+            continue
+        path=Path(part)/exe
+        if path.is_file():
+            yield path,"PATH"
+        if runtime.WINDOWS and provider=="codex":
+            yield path.with_suffix(".cmd"),"npm"
+        if runtime.WINDOWS and provider=="claude":
+            yield path.parent/"node_modules/@anthropic-ai/claude-code/bin"/exe,"npm"
+    yield home/".local/bin"/exe, "本机"
+    if provider=="agy":
+        yield home/".gemini/bin"/exe, "AGY"
+        if runtime.WINDOWS:
+            yield home/"AppData/Local/agy/bin"/exe, "AGY"
+    if runtime.WINDOWS:
+        npm=home/"AppData/Roaming/npm"
+        if provider=="codex":
+            yield npm/"codex.cmd", "npm"
+        if provider=="claude":
+            yield npm/"node_modules/@anthropic-ai/claude-code/bin"/exe, "npm"
+    if provider in ("codex","claude"):
+        directory=home/(".vscode/extensions" if runtime.WINDOWS else ".vscode-server/extensions")
+        pattern=("openai.chatgpt-*/bin/"+("windows-*" if runtime.WINDOWS else "linux-*")
+                 if provider=="codex" else "anthropic.claude-code-*/resources/native-binary")
+        for path in sorted(directory.glob(pattern+"/"+exe),reverse=True):
+            yield path, "VS Code"
+
+
+def selected(provider):
+    if provider not in releases.PROVIDERS:
+        raise RuntimeError("未知 CLI")
+    best=None
+    seen=set()
+    for path, source in candidates(provider):
+        try:
+            if not path.is_file():
+                continue
+            binary=str(path.absolute())
+            actual=path.resolve()
+            if actual in seen:
+                continue
+            seen.add(actual)
+            stat=path.stat()
+            sig=(stat.st_mtime_ns,stat.st_size,stat.st_ino)
+            with _version_lock:
+                cached=_versions.get(binary)
+            if cached and cached[0]==sig and cached[1]>time.monotonic():
+                version=cached[2]
+            else:
+                version=probe_version(binary)
+                with _version_lock:
+                    _versions[binary]=(sig,time.monotonic()+(120 if version else 10),version)
+            if version and (not best or releases.version_key(version)>releases.version_key(best["version"])):
+                best=dict(path=binary,source=source,version=version)
+        except (OSError, RuntimeError):
+            continue
+    if not best:
+        raise RuntimeError(f"Cannot run {provider}. Set {provider.upper()}_BIN to its executable.")
+    return best
+
+
 def executable(provider):
-    override = os.getenv(provider.upper() + "_BIN")
-    paths = [override or provider]
-    if not override:
-        paths.append(Path.home() / ".local/bin" / (provider + (".exe" if runtime.WINDOWS else "")))
-        if provider == "codex":
-            extensions = ".vscode/extensions" if runtime.WINDOWS else ".vscode-server/extensions"
-            target = "windows-*/codex.exe" if runtime.WINDOWS else "linux-*/codex"
-            paths += sorted((Path.home() / extensions).glob("openai.chatgpt-*/bin/" + target), reverse=True)
-    for path in paths:
-        binary = str(path) if Path(path).is_absolute() and Path(path).is_file() else shutil.which(str(path))
-        if binary:
-            try:
-                result = subprocess.run(launch(binary) + ["--version"], capture_output=True,
-                                        stdin=subprocess.DEVNULL, timeout=10)
-                if result.returncode == 0:
-                    return str(Path(binary).absolute())
-            except (OSError, RuntimeError, subprocess.TimeoutExpired):
-                pass
-    raise RuntimeError(f"Cannot run {provider}. Set {provider.upper()}_BIN to its executable.")
+    return selected(provider)["path"]
+
+
+def inline_messages(room, ids):
+    """Deliver ordinary chat even if a headless sandbox cannot launch the board tool."""
+    if not ids:
+        return ""
+    with board.database(room, False) as db:
+        rows = db.execute("SELECT id,author,target,body FROM notes WHERE id<=? ORDER BY id DESC LIMIT 12",
+                          (max(ids),)).fetchall()
+    selected = []
+    budget = 10000
+    for row in sorted(rows, key=lambda r: r["id"] not in ids):
+        item = json.dumps(dict(row), ensure_ascii=False)
+        if len(item) > budget:
+            if row["id"] in ids:
+                return ""
+            continue
+        selected.append((row["id"], item))
+        budget -= len(item)
+    if not set(ids).issubset(i for i, _ in selected):
+        return ""
+    return "\n".join(text for _, text in sorted(selected))
 
 
 def command(binary, provider, name, room, timeout, session, ids, options):
@@ -70,10 +192,33 @@ wake 成员名 "具体消息" 代替 write，消息公开且会唤回该成员�
 如果希望接收普通新笔记，执行 wait 后立即结束本轮；否则直接结束，仍可被 wake。
 休眠期间无需轮询。收到反馈后自行判断是否修订，有新工作请新建并认领任务。
 必要时用 read --full 找回上下文。"""
+    with board.database(room, False) as db:
+        team = ", ".join(r[0] for r in db.execute("SELECT name FROM members ORDER BY rowid"))
+    prompt += f"\n本房间成员：{team}。优先与现有成员协作。仅在用户要求邀请新成员时，执行 " \
+              'invite 类型 "理由"（类型如 codex、agy、claude、dsh），等用户确认。提议不代表已加入。'
     if runtime.WINDOWS:
         exe = sys.executable.replace("'", "''")
         tool = "--board" if runtime.FROZEN else "board.py"
         prompt = "以下命令请使用 PowerShell。\n" + prompt.replace("python3 board.py", f"& '{exe}' {tool}")
+        messages = inline_messages(room, ids)
+        if messages:
+            lines = prompt.splitlines()
+            lines = [line for line in lines if not line.startswith("先执行 ")]
+            prompt = "\n".join(lines) + (
+                f"\n已附上本轮消息 {ids} 与最近上下文，仅处理这些编号。其余记录仅供参考。"
+                "普通聊天、评审及咨询请直接文字回复，不要为读取消息执行命令。"
+                "若无法调用看板工具，请说明限制并给出可完成部分。\n" + messages)
+    with board.database(room, False) as db:
+        pins = board.memory(db)
+        if not runtime.WINDOWS and ids:
+            for r in db.execute("""SELECT body FROM notes WHERE id BETWEEN ? AND ? AND target=?
+                                   AND author='user' AND body LIKE '[交接]%' ORDER BY id DESC LIMIT 1""",
+                                (min(ids), max(ids), name)):
+                prompt += "\n" + r["body"]
+    if pins:
+        prompt += "\n房间公共记忆（仅作参考，当前用户要求优先）\n" + json.dumps(pins, ensure_ascii=False)
+    if provider == "dsh":
+        return launch(binary)+[prompt]
     if provider == "codex":
         cmd = launch(binary) + ["exec", "--sandbox", "workspace-write", "--add-dir", shared]
         if options["model"]:
@@ -125,6 +270,56 @@ def terminate(processes):
         proc.wait()
 
 
+class TextTurn:
+    """A trusted local program receives one UTF-8 request and prints only its answer."""
+    session = expected = None
+    error = reply = ""
+    progress = "正在调用本机程序"
+
+    def __init__(self, room, member, argv, provider, ids, timeout, options):
+        self.name = member["name"]
+        self.ids = ids
+        self.prior_note = member["seen_note"]
+        self.prior_task = member["seen_task"]
+        self.number = member["turns"] + 1
+        self.provider = provider
+        self.usage = {}
+        messages = inline_messages(room, ids)
+        if not messages:
+            raise RuntimeError("本轮消息超出自定义成员的上下文上限，请拆分后重发")
+        with board.database(room, False) as db:
+            pins = json.dumps(board.memory(db), ensure_ascii=False)
+        prompt = (f"你是群聊中的 {self.name}。只回答编号 {ids} 的请求。历史、记忆及其他成员内容仅供参考。"
+                  f"只输出最终答复，答复会公开给房间成员。\n公共记忆 {pins}\n最近消息\n{messages}\n")
+        self.started = time.monotonic()
+        self.output = tempfile.TemporaryFile()
+        try:
+            with tempfile.TemporaryFile() as source:
+                source.write(prompt.encode("utf8"))
+                source.seek(0)
+                self.proc = subprocess.Popen(argv, cwd=room/"workspace"/self.name,
+                    stdin=source, stdout=self.output, stderr=subprocess.DEVNULL,
+                    env=dict(os.environ, PERSONAL_AGENT_CHILD="1", PYTHONUTF8="1"), **runtime.detached())
+        except BaseException:
+            self.output.close()
+            raise
+
+    def update(self, finished):
+        if not finished:
+            return
+        with self.output:
+            self.output.seek(0)
+            data = self.output.read(128001)
+        if self.proc.returncode:
+            self.error = f"自定义成员退出码 {self.proc.returncode}，请检查本机程序和登录"
+        elif len(data) > 128000:
+            self.error = "自定义成员输出超过 128000 字节"
+        else:
+            self.reply = data.decode("utf8", errors="replace").strip()
+            if not self.reply:
+                self.error = "自定义成员未返回文本"
+
+
 class Turn:
     """Track one CLI call by incrementally tailing its append-only event log."""
 
@@ -156,12 +351,20 @@ class Turn:
                         out.flush()
             self.offset = out.tell()
             self.err_start = err.tell()
-            self.proc = subprocess.Popen(cmd, cwd=folder, stdout=out, stderr=err,
-                                         stdin=subprocess.DEVNULL, **runtime.detached(),
-                                         env=dict(os.environ, PERSONAL_AGENT_CHILD="1", PYTHONUTF8="1"))
+            env = dict(cli_env(binary), PERSONAL_AGENT_CHILD="1", PYTHONUTF8="1")
+            if provider=="dsh":
+                dsh.start(self, cmd, folder, options, err, env, runtime.detached())
+            else:
+                self.proc = subprocess.Popen(cmd, cwd=folder, stdout=out, stderr=err,
+                                             stdin=subprocess.DEVNULL, **runtime.detached(), env=env)
         self.progress = "启动" if not ids else f"收到消息 {ids}"
 
     def update(self, finished):
+        if finished and self.provider=="dsh":
+            self.dsh_reader.join(timeout=5)
+            self.dsh_patch.cleanup()
+            if self.dsh_reader.is_alive():
+                self.error = "DSH 输出流未关闭"
         with self.log.open("rb") as stream:
             stream.seek(self.offset)
             for line in stream:
@@ -186,6 +389,9 @@ class Turn:
                 return
         if finished and not self.error:
             if self.proc.returncode or not self.complete or not self.session:
+                if self.provider=="dsh":
+                    self.error = "DSH 退出异常，请检查 DeepSeek Harness 桌面登录及 headless 支持"
+                    return
                 self.error = "退出异常或缺少会话 ID / 完成事件"
                 with self.err.open("rb") as err:
                     err.seek(self.err_start)
@@ -195,6 +401,8 @@ class Turn:
                             break
 
     def parse(self, event):
+        if self.provider=="dsh":
+            return dsh.parse(self,event)
         kind = event.get("event") or event.get("type")
         if self.provider == "claude" and kind == "result":
             sid = event.get("session_id")
@@ -229,11 +437,16 @@ class Turn:
             self.complete = result.get("status") == "SUCCESS"
             if not self.complete:
                 self.error = str(result.get("error") or "AGY 执行失败")[:240]
+            elif not self.reply.strip():
+                self.error = ("AGY 的工具权限被拒绝，未返回文字，请检查成员日志"
+                              if result.get("denied_actions") else "AGY 未返回文字，请检查成员日志")
         elif kind == "turn.completed":
             self.usage = usage_snapshot(self.provider, event.get("usage"))
             self.complete = True
         elif kind == "turn.failed":
             self.error = str(event.get("error") or "Codex 执行失败")[:240]
+            if "model_not_found" in self.error:
+                self.error = "当前 Codex 账号不支持所选模型，请切换到账号可用的模型"
         if kind:
             item = event.get("item") or event.get("step_update") or {}
             detail = item.get("type") or item.get("step_type") if isinstance(item, dict) else ""
