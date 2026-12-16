@@ -145,9 +145,11 @@ function render(){
 async function list(){
  const r=await api('rooms')
  $('ver').textContent='本机运行 · '+r.version
- if(!room&&r.rooms.length)await choose(r.rooms[0])
+ const autoSelected=!room&&r.rooms.length>0
+ if(autoSelected)await choose(r.rooms[0])
  paint('rooms',r.rooms.map(n=>'<button data-act="room" data-val="'+esc(n)+'" class="'+(n==room?'active':'')+'">'+icon('chat')+'<span class="ell grow" style="text-align:left">'+esc(n)+'</span>'+(r.pending?.[n]?'<small>待审批 '+r.pending[n]+'</small>':r.active.includes(n)?'<i class="dot"></i>':'')+'</button>').join('')||'<small>还没有房间</small>')
  if(!room)render()
+ return autoSelected
 }
 async function choose(n){
  if(room)drafts.set(room,[$('draft').value,$('target').value])
@@ -373,7 +375,7 @@ $('draft').onkeydown=e=>{if(e.key=='Enter'&&!e.shiftKey&&!e.isComposing){e.preve
 let ticks=0
 async function loop(){
  if(stopped)return
- try{if(ticks++%6==0)await list();await poll();$('live').classList.remove('quiet')}
+ try{const autoSelected=ticks++%6==0&&await list();if(!autoSelected)await poll();$('live').classList.remove('quiet')}
  catch(e){$('live').classList.add('quiet');$('ver').textContent='连接中断';if(ticks%6==1)toast(e.message)}
  setTimeout(loop,state?.busy?700:2000)
 }

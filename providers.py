@@ -132,7 +132,8 @@ def login_status(provider):
         if provider in checks:
             probe = subprocess.run(adapters.launch(binary["path"]) + checks[provider],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, timeout=12, **runtime.detached())
+                                   stderr=subprocess.DEVNULL, env=adapters.cli_env(binary["path"]),
+                                   timeout=12, **runtime.detached())
             result["login"] = "已登录" if probe.returncode == 0 else "登录未确认"
         return result
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
