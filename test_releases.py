@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import adapters
 import releases
+import providers
 
 
 class Versions(unittest.TestCase):
@@ -37,6 +38,41 @@ class Versions(unittest.TestCase):
             os.environ["PERSONAL_AGENT_PIN_BIN"]="1"
             self.assertTrue(releases.pinned("agy"))
 
+    def test_npm_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shim = Path(tmp)/"codebuddy.cmd"
+            shim.touch()
+            script = shim.parent/"node_modules/@tencent-ai/codebuddy-code/bin/codebuddy"
+            script.parent.mkdir(parents=True)
+            script.touch()
+            def locate(name):
+                return shim if name == "workbuddy" else None
+            with patch.object(providers, "find_extra", side_effect=locate), \
+                    patch.object(providers.shutil, "which", return_value="node.exe"), \
+                    patch.object(providers, "profiles", return_value={}), \
+                    patch.object(adapters, "probe_version", return_value="2.191.3") as probe:
+                first = list(providers.external_versions())
+                self.assertEqual(first[0]["version"], "2.191.3")
+                self.assertEqual(list(providers.external_versions()), first)
+                probe.assert_called_once_with(str(shim), ["node.exe", str(script)])
+                script.write_text("updated")
+                probe.return_value = "2.192.0"
+                self.assertEqual(next(providers.external_versions())["version"], "2.192.0")
+                probe.return_value = None
+                self.assertFalse(next(providers.external_versions(force=True))["runnable"])
+                script.unlink()
+                self.assertEqual(next(providers.external_versions())["version"], "未知")
+                self.assertEqual(probe.call_count, 3)
+
+    def test_local_profile_is_not_probed(self):
+        with patch.object(providers, "find_extra", return_value=None), \
+                patch.object(providers, "profiles", return_value={"local_one": [__file__, "private"]}), \
+                patch.object(adapters, "probe_version") as probe:
+            rows = list(providers.external_versions())
+            self.assertEqual(rows[0]["provider"], "local_one")
+            self.assertNotIn("private", str(rows))
+            probe.assert_not_called()
+
     def test_install(self):
         payload = b"new executable"
         def stage(path, url, digest, progress=None):
@@ -59,8 +95,18 @@ class Versions(unittest.TestCase):
             releases.update('agy')
             self.assertEqual(releases.managed('agy')[0].read_bytes(),payload)
             release.reset_mock()
-            releases.update('agy')
+            stamp = Path(tmp) / "agy" / "checked"
+            with patch.object(releases.time, "time", return_value=stamp.stat().st_mtime - 0.01):
+                self.assertEqual(releases.update("agy"), "最近 24 小时已检查")
             release.assert_not_called()
+            with patch.object(releases, "download") as download:
+                self.assertEqual(releases.update("agy", force=True), "已是最新或更高版本")
+                download.assert_not_called()
+                probe.return_value = None
+                with self.assertRaisesRegex(ValueError, "同版本目录已存在"):
+                    releases.update("agy", force=True)
+                download.assert_not_called()
+            self.assertEqual(releases.managed("agy")[0].read_bytes(), payload)
 
 
 if __name__=='__main__':

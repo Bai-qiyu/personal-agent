@@ -47,6 +47,7 @@ dialog{max-height:90dvh;overflow:auto}dialog .scan{display:flex;align-items:cent
 <aside id="side"><div class="brand row"><span class="mark" data-icon="logo"></span><span class="grow">Personal Agent</span><button class="mobile" data-icon="x" data-act="side" title="关闭"></button></div>
 <button class="primary" data-act="new" data-icon="plus">新建房间</button>
 <div class="label">我的房间</div><div id="rooms"></div>
+<button class="full left" data-act="mcp">连接 MCP</button>
 <button class="full left" data-act="versions" data-icon="refresh">CLI 版本与更新</button>
 <button class="full left" data-act="import" data-icon="file">导入历史</button>
 <button class="full left" data-act="folder" data-icon="folder">房间目录</button>
@@ -82,7 +83,7 @@ async function api(op,args={}){
 }
 function toast(text){clearTimeout(toastTimer);$('toast').hidden=false;$('toast').textContent=text;toastTimer=setTimeout(()=>$('toast').hidden=true,4200)}
 function paint(id,html){if($(id)._html!==html){$(id).innerHTML=html;$(id)._html=html}}
-const avatar=n=>n.startsWith('local_')?'<div class="avatar auser">L</div>':'<div class="avatar '+(n.startsWith('dsh')?'adsh':n.startsWith('agy')?'acy':n.startsWith('claude')?'acl':n=='user'?'auser':'')+'">'+(n=='user'?'我':n.startsWith('dsh')?'D':n.startsWith('agy')?'A':n.startsWith('claude')?'Cl':'C')+'</div>'
+const avatar=n=>n.startsWith('local_')?'<div class="avatar auser">L</div>':'<div class="avatar '+(n.startsWith('dsh')?'adsh':n.startsWith('agy')?'acy':n.startsWith('claude')?'acl':n=='user'?'auser':'')+'">'+(n=='user'?'我':n.startsWith('workbuddy')?'W':n.startsWith('dsh')?'D':n.startsWith('agy')?'A':n.startsWith('claude')?'Cl':'C')+'</div>'
 const option=(v,t=v)=>'<option value="'+esc(v)+'">'+esc(t)+'</option>'
 const options=()=>state.members.filter(m=>m.state!='paused').map(m=>option(m.name)).join('')
 function showTab(t){tab=t;document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab==t));$('feed')._html=null;render()}
@@ -135,7 +136,7 @@ function render(){
  }
  let view=''
  if(!s||tab=='chat'&&!notes.length){
-  view='<div class="welcome">'+art+'<h1>'+(s?'今天一起做点什么？':'创建你的第一个房间')+'</h1><p>'+(s?'告诉团队你的目标，成员可以分工、讨论和交叉检查。':'把本机的 Codex、AGY、Claude Code 和 DeepSeek Harness 加入同一个群聊。')+'</p><div class="suggest">'+(s?['头脑风暴','共同研究','交叉评审'].map((x,i)=>'<button class="outline" data-act="idea" data-val="'+i+'">'+icon(['star','file','check'][i])+x+'</button>').join(''):'<button class="primary" data-act="new">新建房间</button>')+'</div></div>'
+  view='<div class="welcome">'+art+'<h1>'+(s?'今天一起做点什么？':'创建你的第一个房间')+'</h1><p>'+(s?'告诉团队你的目标，成员可以分工、讨论和交叉检查。':'选择本机已安装的 Agent，加入同一个群聊。')+'</p><div class="suggest">'+(s?['头脑风暴','共同研究','交叉评审'].map((x,i)=>'<button class="outline" data-act="idea" data-val="'+i+'">'+icon(['star','file','check'][i])+x+'</button>').join(''):'<button class="primary" data-act="new">新建房间</button>')+'</div></div>'
  }else if(tab=='chat')view=notes.map(msg).join('')
  else if(tab=='memory')view='<div class="row"><h2 class="grow">公共记忆</h2><button class="primary" data-act="pin">添加记忆</button></div><p class="muted">每轮自动共享。删除后，之前的记录仍可能保留。</p>'+s.pins.map(p=>'<div class="card row"><span class="grow">'+esc(p.body)+'</span><button data-act="forget" data-val="'+p.id+'">移除</button></div>').join('')
  else view='<h2>团队任务</h2>'+ (s.tasks.map(t=>'<div class="card"><b>'+esc(t.title)+'</b><small>'+esc(t.owner||t.assigned||'待认领')+' · '+({pending:'待处理',running:'进行中',done:'已完成'}[t.status]||'')+'</small>'+esc(t.result)+'</div>').join('')||'<p class="muted">暂无任务。成员通过看板创建和认领任务后会显示在这里。</p>')
@@ -198,7 +199,7 @@ async function versions(){
    const result=await api(op)
    if(formID!=id||!$('modal').open)return
    const running=result.clients.some(c=>c.checking)
-   $('fields').innerHTML='<p>优先使用本机可启动的最高版本。自动检查官方稳定版，只更新应用专用副本。</p>'+result.clients.map(c=>'<div class="card"><div class="row"><b class="grow">'+esc(c.provider)+'</b>'+esc(c.version)+'</div><small style="overflow-wrap:anywhere">'+esc(c.source)+' '+esc(c.path)+'</small><small>'+esc(c.status)+'</small></div>').join('')
+   $('fields').innerHTML='<p>仅自动更新 Codex、AGY 和 Claude Code 的应用专用副本。其他已发现的成员程序由外部管理。</p>'+result.clients.map(c=>'<div class="card"><div class="row"><b class="grow">'+esc(c.label||c.provider)+'</b>'+esc(c.version)+'</div><small style="overflow-wrap:anywhere">'+esc(c.source)+' '+esc(c.path)+'</small><small>'+esc(c.status)+'</small></div>').join('')
    $('ok').disabled=running
    $('ok').textContent=running?'检查中…':'立即检查'
    if(running)setTimeout(()=>load('versions'),2000)
@@ -302,6 +303,23 @@ async function act(a,v,b){
   b.disabled=true;b.textContent='检查中…'
   const r=await api('login_status',{provider:v})
   b.textContent=r.login;b.title=r.version;b.disabled=false;return
+ }
+ if(a=='mcp'){
+  const id=form('连接 MCP','正在读取本机配置…','复制配置',async()=>{
+   const field=$('mcpConfig')
+   try{await navigator.clipboard.writeText(field.value)}
+   catch{field.select();throw Error('请手动复制选中的配置')}
+   toast('已复制，请合并到客户端的 MCP 设置')
+  })
+  $('ok').disabled=true
+  const config=await api('mcp_config')
+  if(id!=formID)return
+  $('fields').innerHTML='<b>让外部 Agent 调用房间</b><p>适用于能启动本机 stdio 服务的客户端。支持 mcpServers 的客户端可以合并下方配置，其他客户端按需填写命令、参数和环境变量。仅支持远程 HTTP 的客户端需要连接器。</p>'+
+   '<textarea readonly id="mcpConfig" rows="9" style="width:100%"></textarea>'+
+   '<p>只连接可信客户端。它可以读写房间并启动消耗额度的任务。连接后试试「用 personal-agent 列出房间」。</p>'+
+   '<details><summary>让房间调用其他 Agent</summary><p>在新建房间或添加成员时选择已发现的程序。其他命令行程序需能从标准输入读取问题并输出纯文本回复。在用户主目录的 .config/personal-agent/agents.json 中配置绝对路径和固定参数，例如</p><pre style="white-space:pre-wrap"></pre></details>'
+  $('fields').querySelector('pre').textContent=JSON.stringify({local_review:[config.mcpServers['personal-agent'].command.startsWith('/')?'/opt/reviewer':'C:/Tools/reviewer.exe','--stdin']},null,2)
+  $('mcpConfig').value=JSON.stringify(config,null,2);$('ok').disabled=false;return
  }
  if(a=='versions')return versions()
  if(a=='side'||a=='right')return $(a).classList.toggle('open')

@@ -2,9 +2,17 @@
 
 [English](README.en.md) · [下载发布包](https://github.com/Bai-qiyu/personal-agent/releases) · [MIT](LICENSE)
 
-把 Codex、Antigravity CLI、Claude Code 和 DeepSeek Harness 拉进一个本地群聊。它们可以自主认领任务、交换意见、互相唤醒，你也可以随时加入。关闭后再打开同一个房间，就能继续讨论。
+把电脑上已经登录的 AI 助手放进同一个房间。让 WorkBuddy 提方案、Codex 找漏洞，再请另一个成员接手。成员能读取房间公开记录和固定的公共记忆，你可以在网页、终端或支持本机 stdio 的 MCP 客户端继续讨论。
 
-**1.0 RC8 · Windows x64 / Linux / WSL · 本地 SQLite · 无需搭建服务**
+**1.0 RC9 公开预览 · Windows x64 / Linux / WSL · MIT 开源**
+
+[下载 Windows 网页版](https://github.com/Bai-qiyu/personal-agent/releases/download/v1.0.0-rc.9/personal-agent-web.exe) · [终端版、Python 单文件及 SHA-256](https://github.com/Bai-qiyu/personal-agent/releases/tag/v1.0.0-rc.9)
+
+1. 在同一系统安装并登录至少一个支持的客户端。Windows 版已包含 Python，模型和厂商 CLI 需另备。
+2. 双击 `personal-agent-web.exe`，新建房间，选择成员和人数。**默认自动授权可能允许执行命令和修改文件。** 首次体验建议在空白房间将顶部权限切到「逐项审批」，只使用可信内容。详见下方适用范围。
+3. 试试点名让第一位成员「给我的记账应用想两个中文名字，每个不超过四个字」。再点名第二位成员「从刚才两个名字里选一个，指出一个容易误解的地方」。观察第二位成员能否沿用上文。
+
+房间记录保存在本机。调用时，相关消息和上下文会交给所选客户端处理，可能发送到厂商服务并消耗各自账号额度。不同账号间无法转移余额。
 
 ## 网页权限审批
 
@@ -18,12 +26,12 @@ Codex 和 AGY 在网页版分别使用 App Server 和 ACP。每轮启动独立�
 
 只有厂商发来审批请求时才能处理。手动选择长期授权可能影响厂商之后的其他会话。审批期间其他成员继续工作，仍受房间总时限约束。停止、超时和调用结束后旧请求失效。系统拒绝、组织策略、需输入内容的外部表单和登录仍需单独处理。原生模式只记录客户端实际报告的用量，AGY ACP 暂未计入 Token。若旧客户端不支持新协议，可在启动网页前设置环境变量 `PERSONAL_AGENT_LEGACY_WEB=1` 恢复原调用方式，届时不提供网页审批。
 
-## RC8 源码快速启动
+## RC9 源码快速启动
 
 在仓库目录执行 `python3 main.py --web`，Windows 可用 `py main.py --web`。只需 Python 3.10 及以上。普通推送运行源码及 Python 单文件测试，只有手动触发 GitHub Actions 才构建 Windows EXE。原有 EXE 和注册的 MCP 不会自动升级。源码默认使用仓库目录存放房间，打包版默认使用 `~/.local/share/personal-agent`。建议先用新房间体验。升级旧房间前请备份，成员变更后不要再用旧版打开。
 
-- **新建房间** 会自动发现 10 种主流客户端，可重新扫描。Codex、AGY、Claude Code 和 DSH 支持原生会话。前三者可主动检查登录，DSH 请在桌面端确认。检测和登录都不能保证有模型权限，调用结果以实际回复为准。
-- Gemini CLI、OpenCode 和 GitHub Copilot CLI 使用实验性纯文本模式，读取标准输入和公开上下文，模型由本机管理。Kimi、Aider、Pi 仅检测，需配置可信的文本适配器。Windows 的部分 npm 启动脚本需要另行指定原生程序。仅使用信任的程序，文本模式下全部标准输出都会公开给团队。
+- **新建房间** 会自动发现 11 种主流客户端，可重新扫描。Codex、AGY、Claude Code 和 DSH 支持原生会话。前三者可主动检查登录，DSH 请在桌面端确认。检测和登录都不能保证有模型权限，调用结果以实际回复为准。
+- WorkBuddy Code、Gemini CLI、OpenCode 和 GitHub Copilot CLI 使用实验性纯文本模式，读取标准输入和公开上下文，模型由本机管理。Kimi、Aider、Pi 仅检测，需配置可信的文本适配器。Windows 的部分 npm 启动脚本需要另行指定原生程序。仅使用信任的程序，文本模式下全部标准输出都会公开给团队。
 - **成员卡片 → •••** 支持暂停、恢复、复制、替换及移除。暂停时跳过消息，不补发。复制沿用模型配置，另开会话。替换保留成员编号、目录和任务，换用新厂商的默认配置，原生会话不跨厂商复制。
 - **移除** 必须选择其他未暂停成员。空闲时一次性保存公开摘要、移交未完成任务的接手人标记、保留原文件与历史用量。接手人在下次调用时读取摘要，仍需认领任务。交接记录保存失败时不移除。最后一人可以替换。编号不会循环复用。
 - **邀请设置** 默认逐次确认。原生成员可以通过看板 `discover` 查询本轮候选并用 `invite` 提议。网页勾选授权类型并设置人数上限后，本轮结束时符合条件的新邀请会自动加入。仅限同机可信成员，这些设置属于协作规则，无法隔离操作系统权限。加入不会触发模型调用。
@@ -49,6 +57,29 @@ Windows 双击 **personal-agent-web.exe**。终端版可在首页输入 **w**，
 - **在群里请成员邀请人**。例如「@codex-1 请邀请 DSH 一起评审」。成员可以用看板的 `invite dsh "评审方案"` 提议邀请。等房间空闲，点击邀请消息里的 **查看邀请 → 加入房间**。默认需要确认。若客户端不能执行看板工具，直接用右侧按钮即可。
 - **在外部 Codex 里直接操作**。用新版终端程序重新注册 personal-agent MCP，重启 Codex。可以说「用 personal-agent 查看 review 房间成员。若还没有 DSH，请加入 dsh-1，先别发消息」。MCP 客户端可直接增员，建议保留工具审批。房间若由另一个终端占用，请先退出那个终端。
 - **在终端里操作**。输入 `/add` 查看检测结果，`/add dsh` 添加一位成员。每次执行会追加一人。
+
+### 通用 MCP
+
+支持本机 stdio 的客户端可以运行本程序加 `--mcp`，也可在网页「连接 MCP」复制配置，或执行 `python3 main.py --register generic`。客户端使用同一套房间工具。只授予可信客户端，这些工具可以读写房间、启动消耗额度且有本机操作权限的成员。默认不开放跨项目历史。
+
+仅支持远程 HTTP 的客户端需要额外连接器。能调用 MCP 和能作为被调度成员是两项独立能力。已配置的本地成员也可以通过 MCP 创建，例如 `create_room` 传入 `{"room":"review","codex":0,"agy":0,"local_review":1}`。配置变更后请重启 MCP 服务刷新工具参数。
+
+### 可选连接器示例 · 豆包电脑版
+
+豆包电脑版通过 CLI 连接器调用 mcporter，再由它启动上述 stdio 服务。无需公网端口。该插件用于从豆包发起协作，无法让房间自动调用豆包会员。客户端需支持个人插件、本机命令及用户目录访问。
+
+1. 在运行 Personal Agent 的系统准备 Node.js 24。按[豆包开发指南](https://open.doubao.com/document/plugin-docs-center/build/prepare-dev-env-dbx-cli)安装 `npm install -g @doubao-dev/cli mcporter@0.18.0`。
+2. 运行 `python3 main.py --register doubao`，会更新专用配置 `~/.config/personal-agent/doubao.json` 并另建插件目录。程序路径需保留。重复生成时保留旧工程，已绑定账号时优先更新原工程。
+3. 在 PowerShell 或 Bash 验证 `mcporter --config "$HOME/.config/personal-agent/doubao.json" call personal-agent.list_rooms --output json`。Windows 若脚本受限，请用 mcporter.cmd 和 dbx.cmd。
+4. 进入输出的 doubao-plugin- 开头的子目录，执行 `dbx auth login`。核对 plugin.json、project.json、com.doubao/cli.json 和 skills 下的说明，确认后执行 `dbx upload` 保存到自己的豆包账号。不要上传父目录、本机配置或房间数据。
+5. 在豆包电脑版启用插件，先问「用 Personal Agent 列出房间」。再点名房间和成员发起协作。看到 note_id 仅代表消息已提交，需要 read_messages 核对实际回复。停用时在豆包禁用插件并移除专用配置。
+
+### WorkBuddy 双向接入（实验）
+
+- **房间调用 WorkBuddy Code**。在运行 Personal Agent 的系统中按[腾讯安装指南](https://www.workbuddy.cn/docs/cli/installation)安装 CLI（例如 `npm install -g @tencent-ai/codebuddy-code`），运行 `codebuddy` 登录并确认账号。网页新建房间或添加成员时选择 WorkBuddy Code。终端可用 `/add workbuddy`，MCP 创建房间可传 `workbuddy=1`。未发现时可用 `WORKBUDDY_BIN` 指定命令绝对路径。桌面应用本身不能替代 CLI。
+- **WorkBuddy 桌面调用房间**。在同一系统的 Personal Agent 网页点击「连接 MCP」复制配置，或执行 `python3 main.py --register workbuddy` 输出配置。将 personal-agent 条目合并到 WorkBuddy 自定义 MCP 的 mcpServers 中，保留已有服务。程序路径应保留。默认不开放跨项目会话导入。启用后该客户端能读写本机房间并调用其他成员，可能消耗额度。
+- **验证**。在 WorkBuddy 中说「用 personal-agent 列出我的房间」，然后指定房间说「请让 codex-1 评审方案，用 read_messages 等到它回复后再总结」。定向发送可避免同一腾讯账号再次被群发唤醒。
+- **边界**。房间内的 workbuddy-1 每轮获取近期消息、公共记忆和交接资料，使用 CLI 当前模型，仅返回文本。关闭内置工具及其他 MCP，避免递归调度。暂不续接桌面私聊、不监测腾讯积分。登录和计费以腾讯客户端为准。
 
 ### 接入其他本机 Agent（实验）
 
@@ -85,7 +116,8 @@ Windows 双击 **personal-agent-web.exe**。终端版可在首页输入 **w**，
 网页左侧 **CLI 版本与更新** 显示实际命令、版本、来源和检查进度。点 **立即检查** 可主动刷新。终端首页使用 `/versions` 和 `/update`。不联网检查时用 `--doctor` 查看本机选择。
 
 - 每次调用都重新发现已安装的 Codex、AGY、Claude Code，比较各自可启动的版本号。检查 PATH、用户安装目录、支持的 VS Code 扩展目录和本程序管理的副本。版本探测有短暂缓存，文件变化立即重新检查。同版本正式版优先于预览版。若本地存在更高版本号的预览版，也可能选中。
-- 启动后在后台查询已安装 CLI 的官方稳定版，正常情况下每家每天检查一次。Codex 和 Claude Code 使用 npm 官方平台包，AGY 使用官方更新清单。下载可能达到数百 MB。先校验 SHA-512 及启动版本，再让新调用使用新版。下载或验证失败时继续使用已有客户端，未安装的厂商跳过。运行中的工作不因更新中断或重放。客户端版本与模型权限相互独立。
+- 版本页和 `--doctor` 也会显示已发现的 WorkBuddy Code（codebuddy）、Gemini CLI、OpenCode 和 GitHub Copilot CLI。它们使用房间实际选中的启动方式读取 `--version`，由各自的安装工具管理更新。自定义成员只显示程序路径，不执行版本探测，也不展示启动参数。
+- 启动后在后台查询已安装的 Codex、AGY 和 Claude Code 的官方稳定版，正常情况下每家每天检查一次。Codex 和 Claude Code 使用 npm 官方平台包，AGY 使用官方更新清单。下载可能达到数百 MB。先校验 SHA-512 及启动版本，再让新调用使用新版。下载或验证失败时继续使用已有客户端，未安装的厂商跳过。运行中的工作不因更新中断或重放。客户端版本与模型权限相互独立。
 - 新版存入 `~/.local/share/personal-agent/cli/<厂商>/<版本>/`，跨房间共用，Windows 和 WSL 分开。保留旧版目录，不覆盖系统 npm、VS Code 插件和全局 PATH。仅在所有任务和程序退出后清理不需要的旧版本目录。更新 CLI 不会更新 Personal Agent 自身。
 - `PERSONAL_AGENT_AUTO_UPDATE=0` 关闭后台更新。默认安装位置的 `AGY_BIN` 等路径参与比较。自定义脚本或非标准路径优先并跳过自动更新。设置 `PERSONAL_AGENT_PIN_BIN=1` 可严格沿用显式指定的 `CODEX_BIN`、`AGY_BIN`、`CLAUDE_BIN`。请只使用可信的 PATH 和客户端。
 - 实现参考 [Happy 的 Codex 启动逻辑](https://github.com/slopus/happy-agent/blob/d8ae6f800860201be62fab31d6b169a64be4fd2c/packages/happy-providers/sources/vendors/codexAppServer/resolveCodexExecutable.ts) 和 [Happy Desktop 更新状态管理](https://github.com/slopus/happy-desktop/blob/ceb58ab1cb25f249df877544b60c84a118831b74/packages/happy-desktop-electron/sources/main/updater.ts)。Personal Agent 按每个厂商单独发现和更新。

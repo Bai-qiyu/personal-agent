@@ -23,7 +23,10 @@ def test(program, home):
     custom.write_text("import sys\ns=sys.stdin.buffer.read().decode('utf8')\n"
                       "assert '共享' in s and 'text test' in s\nprint('custom ok')", encoding="utf8")
     profile.write_text(json.dumps({"local_demo": [sys.executable, str(custom)]}), encoding="utf8")
-    env = dict(os.environ, PERSONAL_AGENT_LEGACY_WEB="1", HOME=str(home), USERPROFILE=str(home), PERSONAL_AGENT_AUTO_UPDATE="0", PERSONAL_AGENT_HOME=str(home), PERSONAL_AGENT_NO_BROWSER="1",
+    buddy = home/"codebuddy.py"
+    buddy.write_text("import sys\nassert sys.argv[1:] == ['--version']\nprint('2.191.3')", encoding="utf8")
+    buddy.chmod(0o700)
+    env = dict(os.environ, WORKBUDDY_BIN=str(buddy), PERSONAL_AGENT_LEGACY_WEB="1", HOME=str(home), USERPROFILE=str(home), PERSONAL_AGENT_AUTO_UPDATE="0", PERSONAL_AGENT_HOME=str(home), PERSONAL_AGENT_NO_BROWSER="1",
                CODEX_BIN=str(fake), AGY_BIN=str(fake), DSH_BIN=str(fake), PYTHONUTF8="1")
     cmd = [sys.executable, str(program)]
     if program.suffix == ".exe":
@@ -50,8 +53,15 @@ def test(program, home):
                 assert err.code == 403
             else:
                 raise AssertionError("Missing local access check")
+        spec = call("workbuddy_config")["mcpServers"]["personal-agent"]
+        assert spec["args"][-1] == "--mcp" and spec["env"]["PERSONAL_AGENT_HOME"] == str(home.resolve())
+        assert call("mcp_config")["mcpServers"]["personal-agent"] == spec
         rows=call("versions")["clients"]
         assert rows[0]["path"]==str(fake) and rows[0]["source"]=="指定路径"
+        by_name = {row["provider"]:row for row in rows}
+        assert by_name["workbuddy"]["version"] == "2.191.3", rows
+        assert by_name["workbuddy"]["path"] == str(buddy)
+        assert by_name["local_demo"]["version"] == "未探测"
         call("create", codex=1, agy=1)
         assert "demo" in call("catalog",provider="codex")["choices"]
         call("pin",text="共享")

@@ -4,17 +4,35 @@
 
 Run Codex, Antigravity CLI, Claude Code and DeepSeek Harness in a persistent local group chat. Members can claim tasks, share files, request reviews and wake each other. Each native member keeps its own native conversation. A local SQLite board coordinates work without a hosted service.
 
+**1.0 RC9 public preview** · [Windows x64 browser app](https://github.com/Bai-qiyu/personal-agent/releases/download/v1.0.0-rc.9/personal-agent-web.exe) · [All downloads and checksums](https://github.com/Bai-qiyu/personal-agent/releases/tag/v1.0.0-rc.9)
+
+Sign in to a supported CLI first. Create a room, choose members, then ask one to suggest two names for an app. Ask another to pick one and explain a tradeoff. **Web approvals default to automatic for supported requests, including commands and file changes.** Use trusted projects and consider manual approvals for your first test. Room records are local. Selected clients may send context to their providers and consume separate account quotas.
+
+## Generic MCP
+
+Use `--register generic` for local stdio JSON. Only local stdio clients can connect directly. HTTP-only clients need a connector. Configured local profiles are also accepted by create_room after restarting the server.
+
+### Optional desktop connector
+
+The experimental `--register doubao` generates a personal plugin folder and a separate local mcporter configuration. Use Node 24, mcporter 0.18.0 and the official Doubao Dev CLI. Review the generated files before using dbx upload from the plugin subdirectory only. The client can access rooms and launch billable agents. This does not expose a public endpoint or automate a Doubao subscription.
+
+## WorkBuddy (experimental)
+
+Install Tencent's `@tencent-ai/codebuddy-code`, sign in via `codebuddy`, then add WorkBuddy Code in the room or use `/add workbuddy`. Text turns include recent messages, pins and handoffs. Built-in tools and external MCP servers are disabled for this member. Model and billing follow the CLI account.
+
+To control rooms from WorkBuddy Desktop on the same machine, copy the configuration from the Web sidebar or run `python3 main.py --register workbuddy`. Merge the entry into the client's custom MCP configuration. This grants room access and can start billable tasks. Try listing rooms first.
+
 ## Web approvals
 
 Web jobs use Codex App Server and Antigravity ACP with a local, per-turn MCP board. Only the running member can use its board token. The terminal, external MCP scheduler and other providers retain their existing adapters. All rooms, including existing ones, default to automatic approval of supported command, file, network, MCP tool and permission requests, including wakeups that can consume quota. Switch to board-only approval or individual review while idle. Trust can allow destructive changes and network access. All rooms return to automatic approval when the web service restarts. Manual persistent approvals may affect other provider sessions.
 
 Only requests forwarded by the native runtime can be decided here. OS and organization restrictions still apply. Waiting counts toward the room timeout. Stopping invalidates pending decisions. AGY ACP token accounting is currently unavailable. Set `PERSONAL_AGENT_LEGACY_WEB=1` before launch to use older clients without web approvals.
 
-## RC8 from source
+## RC9 from source
 
 Run `python3 main.py --web` or `py main.py --web` on Windows. Normal pushes test source and zipapp only. Run the workflow manually for EXE builds. Back up existing rooms before upgrading. Do not reopen changed rooms with older versions.
 
-Creation scans ten known clients. Four native integrations support session resume. Gemini CLI, OpenCode and Copilot CLI have experimental text mode. Kimi, Aider and Pi require a configured adapter. Detection does not verify login, model access or permissions.
+Creation scans eleven known clients. Four native integrations support session resume. WorkBuddy Code, Gemini CLI, OpenCode and Copilot CLI have experimental text mode. Kimi, Aider and Pi require a configured adapter. Detection does not verify login, model access or permissions.
 
 Use the member menu or MCP `manage_member` to pause, resume, duplicate, replace or remove. Replacing preserves the ID and workspace with a fresh provider session. Removal requires a different active successor. Pending assignments and public context transfer in one transaction, without launching a model. The next turn receives the summary. Workers must claim pending tasks. Board `discover` lists candidates and `invite` proposes a teammate. Confirmation is the default. Under invitation settings you can allow selected providers up to a room size limit at the end of a work period.
 
@@ -59,9 +77,9 @@ The headless process uses a temporary account overlay, workspace-write plus the 
 
 ## CLI updates
 
-Open **CLI 版本与更新** in the browser, or use `/versions` and `/update` from the terminal menu. Installed Codex, AGY and Claude Code clients are compared by their working local version. A newer local preview may win. Daily background checks use official npm stable packages or the AGY manifest. Each download may be hundreds of MB. SHA-512 and version checks precede activation. Older copies remain under `~/.local/share/personal-agent/cli`. Global installations are not replaced. Missing providers are skipped. Set `PERSONAL_AGENT_AUTO_UPDATE=0` to disable automatic downloads. To pin an explicit *_BIN override even at a standard install location, set `PERSONAL_AGENT_PIN_BIN=1`. Only use trusted executable paths.
+Open **CLI 版本与更新** in the browser, or use `/versions` and `/update` from the terminal menu. Detected WorkBuddy Code (codebuddy), Gemini CLI, OpenCode and GitHub Copilot CLI installations report their local version and remain externally managed. Custom profiles are listed without executing them. Installed Codex, AGY and Claude Code clients are compared by their working local version. A newer local preview may win. Daily background checks use official npm stable packages or the AGY manifest. Each download may be hundreds of MB. SHA-512 and version checks precede activation. Older copies remain under `~/.local/share/personal-agent/cli`. Global installations are not replaced. Missing providers are skipped. Set `PERSONAL_AGENT_AUTO_UPDATE=0` to disable automatic downloads. To pin an explicit *_BIN override even at a standard install location, set `PERSONAL_AGENT_PIN_BIN=1`. Only use trusted executable paths.
 
-## 1.0 RC8 room controls
+## 1.0 RC9 room controls
 
 On the home screen press 6 to check subscriptions. Options 7–9 open the displayed room directly. Use 2 or `/resume` to choose another room. Inside a room, press Enter on a blank line or submit `/` to open the menu before typing a number. Use `/usage` for a snapshot, `/model` for the picker and `/handoff` for guided transfer.
 

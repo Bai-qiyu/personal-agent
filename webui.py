@@ -84,9 +84,11 @@ class Workspace:
         if op in ("versions", "update"):
             if op == "update":
                 releases.refresh(force=True)
-            return {"clients": releases.info()}
+            return {"clients": releases.info(force=op == "update")}
         if op == "login_status":
             return self.app.providers.login_status(data["provider"])
+        if op in ("workbuddy_config", "mcp_config"):
+            return self.app.mcp_config()
         if op == "providers":
             return self.app.providers.available()
         if op == "catalog":
@@ -94,7 +96,9 @@ class Workspace:
                 raise ValueError("未知 CLI")
             return subscriptions.catalog(data["provider"])
         if op == "quota":
-            return {"report": subscriptions.report({p:p for p in self.app.PROVIDERS})}
+            clients = dict.fromkeys(self.app.PROVIDERS)
+            clients.update(dict.fromkeys(self.app.providers.discovered()))
+            return {"report": subscriptions.report({p:p for p in clients})}
         with self.lock:
             if self.closing.is_set():
                 raise ValueError("服务正在退出")

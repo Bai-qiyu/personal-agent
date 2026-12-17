@@ -239,10 +239,21 @@ def update(provider, force=False):
             if stale.is_dir() and not stale.is_symlink() and time.time()-stale.stat().st_mtime>86400:
                 shutil.rmtree(stale, ignore_errors=True)
         stamp = base/"checked"
-        if not force and stamp.exists() and 0<=time.time()-stamp.stat().st_mtime<86400:
-            return "最近 24 小时已检查"
+        if not force and stamp.exists():
+            age = time.time() - stamp.stat().st_mtime
+            # Filesystem and Python clocks can differ slightly on Windows.
+            if -2 <= age < 86400:
+                return "最近 24 小时已检查"
         v,url,digest = release(provider)
+        target = base/v
+        pending = target/".pending"
         if version_key(v)>version_key(current["version"]):
+            if target.is_symlink() or (target.exists() and not pending.is_file()):
+                if (not target.is_symlink() and
+                        adapters.probe_version(str(binary(provider, target))) == v):
+                    stamp.touch()
+                    return "已是最新或更高版本"
+                raise ValueError("同版本目录已存在，保留原文件")
             _status[provider]="正在下载 "+v
             with tempfile.TemporaryDirectory(dir=base, prefix=".stage-") as tmp:
                 tmp = Path(tmp)
@@ -254,8 +265,6 @@ def update(provider, force=False):
                 extract(archive, provider, tmp/"ready", url)
                 # Windows can hold a lock on the parent directory after --version.
                 # Stage at the final path first. Only remove the marker after validation.
-                target = base/v
-                pending = target/".pending"
                 (tmp/"ready"/".pending").touch()
                 if target.exists():
                     if not pending.is_file() or target.is_symlink():
@@ -306,8 +315,9 @@ def refresh(force=False):
     threading.Thread(target=run,daemon=True).start()
 
 
-def info():
+def info(force=False):
     import adapters
+    import providers
     rows=[]
     for p in PROVIDERS:
         try:
@@ -315,4 +325,5 @@ def info():
         except RuntimeError:
             current={"version":"未安装","path":"","source":""}
         rows.append(dict(current,provider=p,status=_status.get(p,""),checking=_guard.locked()))
+    rows.extend(providers.external_versions(force=force))
     return rows

@@ -129,6 +129,8 @@ def quota(provider):
                 raise PermissionError
             rows = list(agy_windows(text))
         else:
+            if provider == "workbuddy":
+                return "未自动读取 · WorkBuddy 头像 → 设置 → 套餐与积分"
             if provider=="dsh":
                 return "未知 · 请在 DeepSeek Harness 查看账户用量"
             if provider != "claude":

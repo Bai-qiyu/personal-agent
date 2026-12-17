@@ -348,10 +348,16 @@ class Terminal:
             except subprocess.TimeoutExpired:
                 print("  登录检查超时")
 
+        for row in self.app.providers.external_versions():
+            print(row.get("label", row["provider"]), row["version"], row["path"], row["status"])
+
     def mcp(self):
-        provider = self.pick(["codex", "agy", "claude"], "MCP 客户端")
+        provider = self.pick(["通用配置（本机 stdio）", "codex", "agy", "claude"], "MCP 客户端")
         if not provider:
             return
+        if provider == "通用配置（本机 stdio）":
+            print("请合并到可信客户端的 MCP 设置。启用后可读写房间、启动计费任务。")
+            return self.app.register("generic", False)
         cmd = adapters.launch(adapters.executable(provider))
         probe = ["list"] if provider == "agy" else ["get", "personal-agent"]
         result = subprocess.run(cmd + ["mcp"] + probe, stdin=subprocess.DEVNULL,
@@ -404,13 +410,13 @@ class Terminal:
                     print("已启动检查，输入 /versions 查看进度")
                 elif line == "/versions":
                     for row in releases.info():
-                        print(row["provider"],row["version"],row["source"],row["status"])
+                        print(row.get("label", row["provider"]), row["version"], row["source"], row["path"], row["status"])
                 elif line in ("w", "/web"):
                     subprocess.Popen(runtime.program()+["--web"], **runtime.detached(),
                                      env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
                 elif line == "6":
                     print("正在查询本机订阅额度…", flush=True)
-                    print(subscriptions.report({p: p for p in self.app.PROVIDERS}))
+                    print(subscriptions.report({p: p for p in (*self.app.PROVIDERS, *self.app.providers.discovered())}))
                 elif line in ("7", "8", "9"):
                     if recent:
                         self.enter(recent, shortcut=line)

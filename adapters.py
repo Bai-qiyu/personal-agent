@@ -56,9 +56,9 @@ def cli_env(binary):
     return env
 
 
-def probe_version(binary):
+def probe_version(binary, command=None):
     try:
-        result = subprocess.run(launch(binary)+["--version"], capture_output=True, env=cli_env(binary),
+        result = subprocess.run((command or launch(binary))+["--version"], capture_output=True, env=cli_env(binary),
                                 stdin=subprocess.DEVNULL, timeout=30 if "DeepSeek Harness" in binary else 10, **runtime.detached())
         if result.returncode == 0:
             raw = (result.stdout+b" "+result.stderr).decode(errors="replace")
@@ -113,6 +113,27 @@ def candidates(provider):
             yield path, "VS Code"
 
 
+def cached_version(path, command=None, force=False):
+    """Reuse local probes until the executable or an npm entry point changes."""
+    binary = str(path.absolute())
+    key = (binary, tuple(command or ()))
+    watched = [path]
+    if command and path.suffix.lower() in (".cmd", ".bat"):
+        watched.append(Path(command[-1]))
+    sig = []
+    for file in watched:
+        stat = file.stat()
+        sig.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    with _version_lock:
+        cached = _versions.get(key)
+    if not force and cached and cached[0] == sig and cached[1] > time.monotonic():
+        return cached[2]
+    version = probe_version(binary, command)
+    with _version_lock:
+        _versions[key] = (sig, time.monotonic() + (120 if version else 10), version)
+    return version
+
+
 def selected(provider):
     if provider not in releases.PROVIDERS:
         raise RuntimeError("未知 CLI")
@@ -127,16 +148,7 @@ def selected(provider):
             if actual in seen:
                 continue
             seen.add(actual)
-            stat=path.stat()
-            sig=(stat.st_mtime_ns,stat.st_size,stat.st_ino)
-            with _version_lock:
-                cached=_versions.get(binary)
-            if cached and cached[0]==sig and cached[1]>time.monotonic():
-                version=cached[2]
-            else:
-                version=probe_version(binary)
-                with _version_lock:
-                    _versions[binary]=(sig,time.monotonic()+(120 if version else 10),version)
+            version = cached_version(path)
             if version and (not best or releases.version_key(version)>releases.version_key(best["version"])):
                 best=dict(path=binary,source=source,version=version)
         except (OSError, RuntimeError):
@@ -335,7 +347,11 @@ class TextTurn:
         with self.output:
             self.output.seek(0)
             data = self.output.read(128001)
-        if self.proc.returncode:
+        if self.provider == "workbuddy" and (self.proc.returncode or not data.strip()
+                or data.strip().startswith(b"Authentication required. Please use /login")):
+            self.error = (f"WorkBuddy Code 未成功答复（退出码 {self.proc.returncode}）"
+                          "，请运行 codebuddy 检查 /login 登录状态和账号额度")
+        elif self.proc.returncode:
             self.error = f"自定义成员退出码 {self.proc.returncode}，请检查本机程序和登录"
         elif len(data) > 128000:
             self.error = "自定义成员输出超过 128000 字节"

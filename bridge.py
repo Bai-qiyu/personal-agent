@@ -39,7 +39,7 @@ TOOLS = {
                       ["room", "action", "member"]),
     "list_rooms": ("List local rooms.", {}, []),
     "create_room": ("Create a room. Default 1 codex + 1 agy. Other counts default to zero. Total 1-6.",
-                    dict(room=STRING, codex=NUMBER, agy=NUMBER, claude=NUMBER, dsh=NUMBER, gemini=NUMBER, opencode=NUMBER, copilot=NUMBER), ["room"]),
+                    dict(room=STRING), ["room"]),
     "import_history": ("Save explicitly selected text as reference only. No model call or file access by path.",
                        dict(room=STRING, text=STRING), ["room", "text"]),
     "send_message": ("Send a user message and start billable CLI work. Target defaults to all. "
@@ -235,6 +235,8 @@ def reply(app, request):
 
 
 def serve(app, sessions=False):
+    fields = TOOLS["create_room"][1]
+    fields.update(dict.fromkeys([*app.PROVIDERS, *app.providers.text_types()], NUMBER))
     if sessions:
         TOOLS.update(SESSION_TOOLS)
     for line in sys.stdin.buffer:

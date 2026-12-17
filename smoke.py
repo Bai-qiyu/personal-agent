@@ -10,6 +10,12 @@ from contextlib import closing
 
 FAKE = """#!/usr/bin/env python3
 import json, os, subprocess, sys, time
+if "--strict-mcp-config" in sys.argv:
+    assert sys.argv[1:] == ["-p", "--output-format", "text", "--strict-mcp-config", "--tools", ""]
+    text=sys.stdin.buffer.read().decode("utf8")
+    assert "workbuddy-1" in text and "讨论" in text and "共享约定" in text
+    print("腾讯回复")
+    sys.exit()
 if '--version' in sys.argv:
     print('mock')
     sys.exit()
@@ -85,7 +91,7 @@ def check(tmp, program):
     fake = tmp / "fake.py"
     fake.write_text(FAKE, encoding="utf-8")
     fake.chmod(0o700)
-    env = dict(os.environ, DSH_BIN=str(tmp/"absent.exe"), PERSONAL_AGENT_AUTO_UPDATE="0", LOCALAPPDATA=str(tmp), CODEX_BIN=str(fake), AGY_BIN=str(fake), PERSONAL_AGENT_HOME=str(tmp),
+    env = dict(os.environ, DSH_BIN=str(tmp/"absent.exe"), PERSONAL_AGENT_AUTO_UPDATE="0", LOCALAPPDATA=str(tmp), WORKBUDDY_BIN=str(fake), CODEX_BIN=str(fake), AGY_BIN=str(fake), PERSONAL_AGENT_HOME=str(tmp),
                PYTHONUTF8="1", USERPROFILE=str(tmp), HOME=str(tmp))
     cmd = [sys.executable, str(program)]
     if program.suffix.lower() == ".exe":
@@ -128,6 +134,9 @@ def check(tmp, program):
         assert dict(db.execute("SELECT name,turns FROM members")) == {"codex-1":1,"codex-2":1,"agy-1":2}
         assert db.execute("SELECT count(*) FROM pins").fetchone()[0] == 1
     menu_env = dict(env, CLAUDE_BIN=str(fake), AGY_BIN=str(tmp/"absent.exe"))
+    # Installed optional clients would add prompts to the scripted menu.
+    for extra in ("gemini", "opencode", "copilot", "workbuddy"):
+        menu_env[extra.upper() + "_BIN"] = str(tmp/"absent.exe")
     menu = subprocess.run(cmd+["--menu"], input="1\n协作\n1\n1\n\n3\n\n0\n1\n独立\n1\n0\n/exit\n0\n",
                           encoding="utf-8", capture_output=True, env=menu_env, timeout=45, check=True)
     assert "claude-1" in menu.stdout and "独立" in menu.stdout, menu
@@ -205,7 +214,15 @@ def integration(tmp, program, env, cmd):
             dict(type="PLANNER_RESPONSE", source="MODEL", thinking="hidden", content="我的回答")
         ]
         (folder/"transcript.jsonl").write_text("\n".join(map(json.dumps, records)))
-    disabled = subprocess.check_output(cmd+["--mcp"], env=env, encoding="utf-8", input="".join(
+    profile = tmp/".config/personal-agent/agents.json"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text(json.dumps({"local_review": [sys.executable, "-V"]}))
+    setup = json.loads(subprocess.check_output(cmd+["--register", "doubao"], env=env, timeout=30))
+    assert (Path(setup["folder"])/"skills/personal-agent/SKILL.md").is_file()
+    cfg = json.loads(subprocess.check_output(cmd+["--register", "generic"], env=env, timeout=30))
+    spec = cfg["mcpServers"]["personal-agent"]
+    assert spec["args"][-1] == "--mcp" and spec["env"]["PERSONAL_AGENT_HOME"] == str(tmp.resolve())
+    disabled = subprocess.check_output([spec["command"], *spec["args"]], env=env, encoding="utf-8", input="".join(
         json.dumps(dict(id=i, jsonrpc="2.0", method=method, params=dict(name="list_sessions")))+"\n"
         for i, method in enumerate(["tools/list", "tools/call"])))
     listing, denied = map(json.loads, disabled.splitlines())
@@ -227,10 +244,22 @@ def integration(tmp, program, env, cmd):
         print('{"jsonrpc":"2.0","method":"notifications/initialized"}', file=server.stdin)
         assert len(rpc("tools/list")["tools"]) == 15
         assert "old" in call("list_rooms")
+        assert call("create_room", room="custom", codex=0, agy=0, local_review=1)["members"] == ["local_review-1"]
+        call("create_room", room="invalid", codex=0, agy=0, local_unknown=1, fail=True)
         created=call("create_room",room="dsh-only",codex=0,agy=0,dsh=1)
         assert created["members"]==["dsh-1"]
         detected = {p["provider"] for p in call("list_providers")["providers"] if p["detected"]}
-        assert {"codex", "agy"} <= detected
+        assert {"codex", "agy", "workbuddy"} <= detected
+        created = call("create_room", room="buddy", codex=0, agy=0, workbuddy=1)
+        assert created["members"] == ["workbuddy-1"]
+        call("room_memory", room="buddy", text="共享约定")
+        nid = call("send_message", room="buddy", target="workbuddy-1", text="讨论")["note_id"]
+        for _ in range(400):
+            page = call("read_messages", room="buddy", after=nid)
+            if page["messages"]:
+                break
+            time.sleep(.05)
+        assert page["messages"] and page["messages"][0]["body"] == "腾讯回复", page
         for invalid in ("codex-2", "unknown-1", "../codex-1", "local_missing-1"):
             call("add_member", room="dsh-only", member=invalid, fail=True)
         for slot in range(1, 6):

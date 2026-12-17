@@ -28,7 +28,7 @@ import releases
 import providers
 import membership
 
-VERSION = "1.0.0rc8"
+VERSION = "1.0.0rc9"
 ROOT = Path(__file__).resolve().parent
 PACKAGED = runtime.FROZEN or isinstance(__loader__, zipimport.zipimporter)
 DEFAULT_HOME = Path.home() / ".local/share/personal-agent" if PACKAGED else ROOT
@@ -144,7 +144,7 @@ def open_room(args):
                 continue
             if exists and (key in PROVIDERS or key in providers.TEXT or providers.LOCAL.fullmatch(key)) and value != config.get(key, 0):
                 raise SystemExit("已有房间保留原成员。请省略人数参数或换用新房间名。")
-            if not exists and key in providers.TEXT and value:
+            if not exists and (key in providers.TEXT or providers.LOCAL.fullmatch(key)) and value:
                 providers.validate(key)
             config[key] = value
         vendors = [*PROVIDERS, *(p for p in config if p in providers.TEXT or providers.LOCAL.fullmatch(p))]
@@ -725,13 +725,41 @@ def doctor(args):
         else:
             print(f"{provider}: {choice['version']} · {choice['source']} · {choice['path']}")
             found += 1
-    print("仅检查 CLI 启动。账号登录、网络和额度未验证。")
+    required = {name for name in providers.TEXT if getattr(args, name, None)}
+    excluded = {name for name in providers.TEXT if getattr(args, name, None) == 0}
+    for row in providers.external_versions(exclude=excluded):
+        print(f"{row['provider']}: {row['version']} · {row['path']} · {row['status']}")
+        if row.get("runnable"):
+            found += 1
+            required.discard(row["provider"])
+    for name in sorted(required):
+        print(f"{name}: 未能验证启动")
+        required_missing = True
+    print("仅检查 CLI 启动。自定义程序不执行探测。账号登录、网络和额度未验证。")
     return int(not found or required_missing)
+
+
+def mcp_config(sessions=False):
+    argv = runtime.service_program() + ["--mcp"]
+    if sessions:
+        argv.append("--with-sessions")
+    return {"mcpServers": {"personal-agent": {
+        "type": "stdio", "command": argv[0], "args": argv[1:], "env": {"PERSONAL_AGENT_HOME": str(HOME)}
+    }}}
 
 
 def register(provider, sessions):
     """Let the selected CLI manage its own user-level MCP configuration."""
     try:
+        if provider == "doubao":
+            if sessions:
+                raise RuntimeError("豆包插件仅开放基础房间工具")
+            import doubao
+            print(json.dumps(doubao.prepare(mcp_config()), ensure_ascii=False, indent=2))
+            return 0
+        if provider in ("workbuddy", "generic"):
+            print(json.dumps(mcp_config(sessions), ensure_ascii=False, indent=2))
+            return 0
         binary = adapters.executable(provider)
         args = ["mcp", "add"]
         if provider == "claude":
@@ -759,7 +787,7 @@ def main():
     parser.add_argument("--doctor", action="store_true", help="Check local CLIs without model calls")
     parser.add_argument("--room", default="default", help="Room name (default: default)")
     parser.add_argument("--codex", type=int, help="Members on creation (default 1)")
-    for extra in providers.TEXT:
+    for extra in providers.text_types():
         parser.add_argument("--"+extra, type=int, help="Experimental text members (default 0)")
     parser.add_argument("--claude", type=int, help="Claude Code members (default 0)")
     parser.add_argument("--dsh", type=int, help="DeepSeek Harness members (default 0)")
@@ -777,7 +805,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--web", action="store_true", help="Open local browser UI")
     modes.add_argument("--menu", action="store_true", help="Open the interactive terminal")
-    modes.add_argument("--register", choices=("codex","agy","claude"), help="Add or replace the personal-agent MCP entry")
+    modes.add_argument("--register", choices=("codex","agy","claude","workbuddy","generic","doubao"), help="Register MCP, print generic stdio JSON or prepare Doubao plugin")
     modes.add_argument("--mcp", action="store_true", help="Serve local MCP over stdio")
     modes.add_argument("--import-history", metavar="FILE_OR_SESSION")
     parser.add_argument("--with-sessions", action="store_true", help="Enable local session tools for MCP")
