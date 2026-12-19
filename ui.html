@@ -315,11 +315,18 @@ async function act(a,v,b){
   const config=await api('mcp_config')
   if(id!=formID)return
   $('fields').innerHTML='<b>让外部 Agent 调用房间</b><p>适用于能启动本机 stdio 服务的客户端。支持 mcpServers 的客户端可以合并下方配置，其他客户端按需填写命令、参数和环境变量。仅支持远程 HTTP 的客户端需要连接器。</p>'+
+   '<label><input type="checkbox" id="mcpHistory" style="width:auto"> 允许跨项目读取本机历史（可不建房间直接交接）</label>'+
+   '<p>仅对可信客户端开启。所选会话正文可能发送到对方模型。更改后复制配置并重启客户端。</p>'+
    '<textarea readonly id="mcpConfig" rows="9" style="width:100%"></textarea>'+
    '<p>只连接可信客户端。它可以读写房间并启动消耗额度的任务。连接后试试「用 personal-agent 列出房间」。</p>'+
    '<details><summary>让房间调用其他 Agent</summary><p>在新建房间或添加成员时选择已发现的程序。其他命令行程序需能从标准输入读取问题并输出纯文本回复。在用户主目录的 .config/personal-agent/agents.json 中配置绝对路径和固定参数，例如</p><pre style="white-space:pre-wrap"></pre></details>'
   $('fields').querySelector('pre').textContent=JSON.stringify({local_review:[config.mcpServers['personal-agent'].command.startsWith('/')?'/opt/reviewer':'C:/Tools/reviewer.exe','--stdin']},null,2)
-  $('mcpConfig').value=JSON.stringify(config,null,2);$('ok').disabled=false;return
+  const spec=config.mcpServers['personal-agent'],baseArgs=spec.args
+  $('mcpHistory').onchange=()=>{
+   spec.args=$('mcpHistory').checked?[...baseArgs,'--with-sessions']:baseArgs
+   $('mcpConfig').value=JSON.stringify(config,null,2)
+  }
+  $('mcpHistory').onchange();$('ok').disabled=false;return
  }
  if(a=='versions')return versions()
  if(a=='side'||a=='right')return $(a).classList.toggle('open')

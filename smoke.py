@@ -168,6 +168,7 @@ def integration(tmp, program, env, cmd):
     logs = tmp / "history with spaces" / "sessions"
     logs.mkdir(parents=True)
     events = [
+        dict(type="session_meta", payload=dict(cwd="/projects/demo/src", other="hidden")),
         dict(type="event_msg", payload=dict(type="user_message", message="question")),
         dict(type="event_msg", payload=dict(type="agent_message", phase="commentary", message="hidden")),
         dict(type="response_item", payload=dict(type="reasoning", message="hidden")),
@@ -191,7 +192,7 @@ def integration(tmp, program, env, cmd):
     claude = tmp/".claude/projects/sample"
     claude.mkdir(parents=True)
     records = [
-        dict(type="user", message=dict(content="hello claude")),
+        dict(type="user", cwd="/projects/demo", message=dict(content="hello claude")),
         dict(type="user", isMeta=True, message=dict(content="hidden")),
         dict(type="assistant", message=dict(content=[
             dict(type="thinking", text="hidden"), dict(type="text", text="visible reply"),
@@ -209,7 +210,7 @@ def integration(tmp, program, env, cmd):
         folder.mkdir(parents=True)
         records = [
             dict(type="USER_INPUT", source="USER_EXPLICIT",
-                 content="<USER_REQUEST>测试问题</USER_REQUEST><ADDITIONAL_METADATA>hidden"),
+                 content="<USER_REQUEST>测试问题 /projects/demo/main.py</USER_REQUEST><ADDITIONAL_METADATA>hidden"),
             dict(type="GENERIC", source="MODEL", content="hidden"),
             dict(type="PLANNER_RESPONSE", source="MODEL", thinking="hidden", content="我的回答")
         ]
@@ -227,6 +228,11 @@ def integration(tmp, program, env, cmd):
         for i, method in enumerate(["tools/list", "tools/call"])))
     listing, denied = map(json.loads, disabled.splitlines())
     assert len(listing["result"]["tools"]) == 12 and denied["result"]["isError"]
+    for tool in ("read_session", "get_handoff", "list_project_sessions"):
+        req = dict(id=1,jsonrpc="2.0",method="tools/call",params=dict(name=tool,
+            arguments={"project":"/projects/demo"} if tool=="list_project_sessions" else {"session":"codex:"+sid}))
+        reply = subprocess.check_output(cmd+["--mcp"],env=env,input=json.dumps(req)+"\n",encoding="utf8",timeout=30)
+        assert json.loads(reply)["result"]["isError"]
     with subprocess.Popen(cmd + ["--mcp", "--with-sessions"], env=env, encoding="utf-8",
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
         def rpc(method, **params):
@@ -242,7 +248,39 @@ def integration(tmp, program, env, cmd):
 
         assert rpc("initialize", protocolVersion="2025-06-18")["protocolVersion"] == "2025-06-18"
         print('{"jsonrpc":"2.0","method":"notifications/initialized"}', file=server.stdin)
-        assert len(rpc("tools/list")["tools"]) == 15
+        assert len(rpc("tools/list")["tools"]) == 18
+        found = call("list_project_sessions", project="/projects/demo")["sessions"]
+        assert {r["session"].split(":")[0]: r["match"] for r in found} == {
+            "codex":"cwd","claude":"cwd","agy":"path_mention","agy-ide":"path_mention"}
+        assert not call("list_project_sessions", project="/projects/dem")["sessions"]
+        call("list_project_sessions", project=".", fail=True)
+        for tool in ("read_session","get_handoff"):
+            call(tool, session="/etc/passwd", fail=True)
+            call(tool, session="codex:../x", fail=True)
+        for provider in ("agy", "agy-ide", "claude", "codex"):
+            key = provider+":"+sid
+            first = call("read_session", session=key, limit=1)
+            assert first["next_offset"] == 1 and first["messages"][0]["role"] == "user"
+            second = call("read_session", session=key, offset=1)
+            assert second["next_offset"] is None and second["messages"][0]["role"] == "assistant"
+            brief = call("get_handoff", session=key)
+            assert brief["message_count"] == 2 and brief["latest_reply"] == 1
+            assert not brief["unanswered"] and "hidden" not in str((first, second, brief))
+        call("read_session", session="codex:"+sid, limit=5, fail=True)
+        long_id = "a"+sid[1:]
+        path = logs/f"rollout-long-{long_id}.jsonl"
+        long_text = "试"*12345
+        entries = [dict(type="event_msg", payload=dict(type="user_message", message=str(n))) for n in range(8)]
+        entries[-1]["payload"]["message"] = long_text
+        path.write_text("\n".join(map(json.dumps,entries))+'\n{"partial":',encoding="utf8")
+        key = "codex:"+long_id
+        brief = call("get_handoff", session=key)
+        assert brief["unanswered"] and brief["omitted"] == 1 and brief["excerpts"][-1]["truncated"]
+        page1 = call("read_session", session=key, offset=brief["excerpts"][-1]["offset"])
+        page2 = call("read_session", session=key, offset=page1["next_offset"])
+        assert "".join(i["text"] for i in page1["messages"]+page2["messages"]) == long_text
+        assert page2["next_offset"] is None
+        path.unlink()
         assert "old" in call("list_rooms")
         assert call("create_room", room="custom", codex=0, agy=0, local_review=1)["members"] == ["local_review-1"]
         call("create_room", room="invalid", codex=0, agy=0, local_unknown=1, fail=True)

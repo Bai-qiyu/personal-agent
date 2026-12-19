@@ -4,9 +4,9 @@
 
 把电脑上已经登录的 AI 助手放进同一个房间。让 WorkBuddy 提方案、Codex 找漏洞，再请另一个成员接手。成员能读取房间公开记录和固定的公共记忆，你可以在网页、终端或支持本机 stdio 的 MCP 客户端继续讨论。
 
-**1.0 RC9 公开预览 · Windows x64 / Linux / WSL · MIT 开源**
+**1.0 RC10 公开预览 · Windows x64 / Linux / WSL · MIT 开源**
 
-[下载 Windows 网页版](https://github.com/Bai-qiyu/personal-agent/releases/download/v1.0.0-rc.9/personal-agent-web.exe) · [终端版、Python 单文件及 SHA-256](https://github.com/Bai-qiyu/personal-agent/releases/tag/v1.0.0-rc.9)
+[下载 Windows 网页版](https://github.com/Bai-qiyu/personal-agent/releases/download/v1.0.0-rc.10/personal-agent-web.exe) · [终端版、Python 单文件及 SHA-256](https://github.com/Bai-qiyu/personal-agent/releases/tag/v1.0.0-rc.10)
 
 1. 在同一系统安装并登录至少一个支持的客户端。Windows 版已包含 Python，模型和厂商 CLI 需另备。
 2. 双击 `personal-agent-web.exe`，新建房间，选择成员和人数。**默认自动授权可能允许执行命令和修改文件。** 首次体验建议在空白房间将顶部权限切到「逐项审批」，只使用可信内容。详见下方适用范围。
@@ -26,7 +26,7 @@ Codex 和 AGY 在网页版分别使用 App Server 和 ACP。每轮启动独立�
 
 只有厂商发来审批请求时才能处理。手动选择长期授权可能影响厂商之后的其他会话。审批期间其他成员继续工作，仍受房间总时限约束。停止、超时和调用结束后旧请求失效。系统拒绝、组织策略、需输入内容的外部表单和登录仍需单独处理。原生模式只记录客户端实际报告的用量，AGY ACP 暂未计入 Token。若旧客户端不支持新协议，可在启动网页前设置环境变量 `PERSONAL_AGENT_LEGACY_WEB=1` 恢复原调用方式，届时不提供网页审批。
 
-## RC9 源码快速启动
+## RC10 源码快速启动
 
 在仓库目录执行 `python3 main.py --web`，Windows 可用 `py main.py --web`。只需 Python 3.10 及以上。普通推送运行源码及 Python 单文件测试，只有手动触发 GitHub Actions 才构建 Windows EXE。原有 EXE 和注册的 MCP 不会自动升级。源码默认使用仓库目录存放房间，打包版默认使用 `~/.local/share/personal-agent`。建议先用新房间体验。升级旧房间前请备份，成员变更后不要再用旧版打开。
 
@@ -293,7 +293,9 @@ agy mcp add personal-agent -- python3 "$PWD/main.py" --mcp
 
 ## 历史访问
 
-默认 MCP 只有房间工具和选定文本导入。如需额外的三个会话工具，在命令行注册时末尾加上 `--with-sessions`，重启客户端后使用。此选项允许客户端跨项目查找、导入以下本地历史，范围不受 PERSONAL_AGENT_HOME 限制。请保留逐次工具确认，仅在可信客户端启用。撤销时移除该参数并重启。已复制到房间的文件会保留。
+RC10 起支持直接交接，无需创建房间（RC9 发行包仅支持原有的查找、搜索和导入）。升级到新版服务时，已配置的 `--with-sessions` 也将开放直接读取正文的能力。
+
+默认 MCP 只有房间工具和选定文本导入。如需额外的六个会话工具，在网页「连接 MCP」中勾选「允许跨项目读取本机历史」，复制并合并配置，或在命令行注册时末尾加上 `--with-sessions`。重启目标客户端生效。勾选只更改待复制的配置。此选项允许客户端跨项目查找、读取和导入以下本地历史，范围不受 PERSONAL_AGENT_HOME 限制。请保留逐次工具确认，仅在可信客户端启用。撤销时移除该参数并重启。已复制到房间的文件会保留。
 
 | 来源 | 标识前缀 | 本地记录 |
 |---|---|---|
@@ -301,6 +303,21 @@ agy mcp add personal-agent -- python3 "$PWD/main.py" --mcp
 | Claude Code | claude | ~/.claude/projects 下的会话 JSONL，支持 CLAUDE_CONFIG_DIR |
 | Antigravity CLI | agy | ~/.gemini/antigravity-cli/brain 下的 transcript.jsonl |
 | Antigravity IDE | agy-ide | ~/.gemini/antigravity/brain 下的 transcript.jsonl |
+
+### 不建房间直接接手
+
+在目标 Agent 的原生窗口中分两次请求：
+
+> 用 personal-agent 的 list_project_sessions 查找当前项目目录下最近的 Codex 会话。先列出候选，等我选择。找不到时再用 search_sessions 搜索关键词。
+
+> 对我选的那条调用 get_handoff，需要时用 read_session 补读。按目标、关键决定、已完成、验证结果、阻塞和下一步整理。区分已验证的事实和前一个助手的说法，先不要执行操作。
+
+- `list_project_sessions(project, provider?, offset?)` 使用绝对目录，包含子目录。cwd 表示日志的工作目录匹配，AGY 的 path_mention 只说明可见文本提到了路径，可能误匹配。缺少目录信息时可能漏检。每页检查 25 个文件，直到 next_offset 为空。
+- `get_handoff(session)` 返回首个与最近用户请求、最近答复及最近六条消息的去重摘录。每条最多保留首尾共 1400 字。unanswered 表示最后一次请求之后未找到可见回复。接手的模型根据摘录整理摘要，服务不额外调用模型。
+- `read_session(session, offset?, limit?)` 每页最多 4 段，每段 3000 字符。offset 为从零开始的分段位置，沿用 next_offset，可从交接摘录的 offset 开始查原文。index 是消息编号。仅接受来源和完整 UUID。
+- 读取不会改写原厂商会话、创建房间、导入历史或唤醒其他成员。结果会进入调用客户端，可能传给厂商。仅搜索 MCP 服务所在系统的历史，Windows 与 WSL 分开。工具执行过程和私有推理字段不会随正文返回，粘贴的资料请自行检查。
+
+### 导入房间
 
 可以分两次对客户端说
 

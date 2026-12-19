@@ -28,7 +28,7 @@ import releases
 import providers
 import membership
 
-VERSION = "1.0.0rc9"
+VERSION = "1.0.0rc10"
 ROOT = Path(__file__).resolve().parent
 PACKAGED = runtime.FROZEN or isinstance(__loader__, zipimport.zipimporter)
 DEFAULT_HOME = Path.home() / ".local/share/personal-agent" if PACKAGED else ROOT
